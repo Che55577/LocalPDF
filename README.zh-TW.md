@@ -92,6 +92,8 @@
 | **macOS (Apple Silicon)** | `LocalPDF_*_aarch64.dmg` | 拖入 `Applications` 資料夾 |
 | **Linux (Ubuntu / Debian)** | `LocalPDF_*_amd64.deb` / `.AppImage` | `sudo apt install ./LocalPDF_*_amd64.deb`（搭配系統 `ghostscript` 與 `qpdf`） |
 
+發版流程會在 Ubuntu 22.04 與 Debian 13（x86-64）驗證 Linux 安裝檔。使用需要這兩個引擎的功能時，請先用系統套件管理器安裝 `ghostscript` 和 `qpdf`。
+
 <details>
 <summary><b>首次啟動安全提示（Gatekeeper / SmartScreen）與 Sigstore 產物來源驗證</b></summary>
 
@@ -164,11 +166,31 @@ localpdf merge part1.pdf part2.pdf -o combined.pdf
 
 # 壓縮 PDF（extreme | recommended | low）
 localpdf compress report.pdf --level recommended -o report_small.pdf
-
-# AES-256 加密與解密（從可信 stdin 管道提供密碼，勿放入命令列）
-localpdf encrypt secret.pdf --password-stdin -o encrypted.pdf
-localpdf decrypt encrypted.pdf --password-stdin -o unlocked.pdf
 ```
+
+在 Bash 加解密時，先關閉密碼輸入的回顯，再將密碼透過管道傳入 LocalPDF。
+
+```bash
+pdf_password() {
+  local password
+  if IFS= read -r -s -p 'PDF password: ' password; then
+    printf '\n' >&2
+    printf '%s\n' "$password"
+  fi
+}
+
+pdf_password | localpdf encrypt secret.pdf --password-stdin -o encrypted.pdf
+pdf_password | localpdf decrypt encrypted.pdf --password-stdin -o unlocked.pdf
+```
+
+PowerShell 7.2 以上可用遮蔽輸入提示。
+
+```powershell
+Read-Host 'PDF password' -MaskInput | localpdf encrypt secret.pdf --password-stdin -o encrypted.pdf
+Read-Host 'PDF password' -MaskInput | localpdf decrypt encrypted.pdf --password-stdin -o unlocked.pdf
+```
+
+自動化腳本可從可信的密碼管理工具傳入一行 UTF-8 密碼。加密時若使用 `--owner-password-stdin`，第一行傳開啟密碼，第二行傳擁有者密碼。
 
 ---
 

@@ -97,6 +97,11 @@ impl Ephemeral {
     /// 不帶副檔名是刻意的：避免檔案總管與索引服務去讀它的內容產生縮圖或摘要。
     pub fn new(root: &Path) -> std::io::Result<Self> {
         fs::create_dir_all(root)?;
+        Self::new_in_existing_dir(root)
+    }
+
+    /// 在選定的輸出資料夾暫存。如果資料夾已不存在，交由使用者重試。
+    pub fn new_in_existing_dir(root: &Path) -> std::io::Result<Self> {
         let name = format!("{:032x}", rand_u128());
         let path = root.join(name);
         let mut options = OpenOptions::new();

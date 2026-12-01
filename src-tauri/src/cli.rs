@@ -3,6 +3,7 @@
 //! 讓開源開發者與自動化腳本不必啟動 GUI 視窗，即可在終端機或 CI/CD 管線中
 //! 直接呼叫 LocalPDF 的核心引擎（合併、選頁重排、移除、旋轉、裁切、分割、壓縮、修復、轉 Markdown、加解密）。
 
+use std::io::{self, IsTerminal, StdinLock};
 use std::path::{Path, PathBuf};
 
 use crate::{crypt, gs, markdown, pages};
@@ -80,6 +81,7 @@ LocalPDF Headless CLI — 本機離線 PDF 批次處理工具
 
   decrypt <in.pdf> --password-stdin -o <out.pdf>
       從 stdin 第一行讀取密碼以移除 PDF 密碼保護
+      加解密請透過管道傳入密碼，終端機直接輸入會被拒絕。
 
 通用選項 (Options):
   -h, --help       顯示此說明訊息
@@ -372,12 +374,20 @@ fn read_password_line(reader: &mut impl std::io::BufRead) -> Result<String, Stri
     Ok(value)
 }
 
+fn password_stdin() -> Result<StdinLock<'static>, String> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return Err("請使用關閉回顯的提示或可信的密碼管理工具，透過管道傳入密碼。參考 README 的加解密範例。".into());
+    }
+    Ok(stdin.lock())
+}
+
 fn cmd_encrypt(args: &[String]) -> Result<String, String> {
     let (has_owner, args) = password_args(args, true)?;
     let (out, inputs) = take_opt(&args, "-o")?;
     let out = out.ok_or("請使用 -o 指定輸出檔案路徑")?;
     if inputs.len() != 1 { return Err("請提供一個輸入 PDF 檔案路徑".into()); }
-    let mut stdin = std::io::stdin().lock();
+    let mut stdin = password_stdin()?;
     let user = read_password_line(&mut stdin)?;
     let owner = if has_owner { read_password_line(&mut stdin)? } else { String::new() };
     let qpdf_bin = crypt::locate(None).ok_or("找不到 qpdf 加密引擎")?;
@@ -390,7 +400,7 @@ fn cmd_decrypt(args: &[String]) -> Result<String, String> {
     let (out, inputs) = take_opt(&args, "-o")?;
     let out = out.ok_or("請使用 -o 指定輸出檔案路徑")?;
     if inputs.len() != 1 { return Err("請提供一個輸入 PDF 檔案路徑".into()); }
-    let password = read_password_line(&mut std::io::stdin().lock())?;
+    let password = read_password_line(&mut password_stdin()?)?;
     let qpdf_bin = crypt::locate(None).ok_or("找不到 qpdf 解密引擎")?;
     crypt::decrypt(&qpdf_bin, Path::new(&inputs[0]), Path::new(&out), &password)?;
     Ok(format!("已解密並輸出至 {out}"))

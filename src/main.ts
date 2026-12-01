@@ -12,7 +12,7 @@ type Tool =
   | "compress" | "merge" | "extract" | "remove" | "rotate" | "crop" | "split"
   | "toimage" | "imagestopdf" | "repair" | "watermark" | "pagenumbers"
   | "stamp" | "officetopdf" | "tomarkdown" | "pdftoword" | "annotate"
-  | "encrypt" | "decrypt";
+  | "encrypt" | "decrypt" | "redact";
 
 interface FileInfo {
   path: string;
@@ -31,6 +31,7 @@ interface JobResult {
 }
 
 type Group = "整理" | "最佳化" | "轉換" | "編輯" | "安全";
+type EdMode = "text" | "ink" | "redact";
 
 interface ToolSpec {
   id: Tool;
@@ -42,8 +43,10 @@ interface ToolSpec {
   order: number;
   /** 這個工具吃什麼副檔名；未指定代表 PDF */
   accepts?: { name: string; extensions: string[] };
-  /** 不能和其他功能一起執行 */
-  exclusive?: boolean;
+  /** 互動式工具以指定模式開啟編輯器，不能與批次工具混用。 */
+  editorMode?: EdMode;
+  /** 可在任一介面語言搜尋的同義詞。 */
+  searchAliases?: readonly string[];
   /** 產出非 PDF，後面不能再接東西 */
   terminal?: boolean;
 }
@@ -79,8 +82,10 @@ const TOOLS: ToolSpec[] = [
   { id: "watermark", label: "浮水印", hint: "斜向文字", group: "編輯", order: 6 },
   { id: "pagenumbers", label: "頁碼", hint: "自動編號", group: "編輯", order: 7 },
   { id: "stamp", label: "圖章", hint: "簽名檔、公司章", group: "編輯", order: 8 },
-  { id: "annotate", label: "註記", hint: "互動式編輯器", group: "編輯", order: 99, exclusive: true },
+  { id: "annotate", label: "註記", hint: "互動式編輯器", group: "編輯", order: 99, editorMode: "text" },
 
+  { id: "redact", label: "塗黑敏感資料", hint: "移除 PDF 中框選的內容", group: "安全", order: 99,
+    editorMode: "redact", searchAliases: ["遮蔽", "遮罩", "redaction", "black out"] },
   { id: "decrypt", label: "解密", hint: "移除密碼保護", group: "安全", order: 1 },
   { id: "encrypt", label: "加密", hint: "AES-256 密碼保護", group: "安全", order: 12 },
 ];
@@ -113,6 +118,7 @@ let files: FileInfo[] = [];
 /** 已完成、尚未存檔的結果。 */
 let results: JobResult[] = [];
 let busy = false;
+let savingResults = false;
 /** 圖章的圖片檔另外選，不進批次清單。 */
 let stampImage: string | null = null;
 
@@ -437,7 +443,8 @@ function buildToolCards() {
       const label = document.createElement("label");
       label.className = "toolcard";
       label.dataset.tool = t.id;
-      label.dataset.search = `${t.label} ${t.hint} ${tLabel} ${tHint} ${t.id}`;
+      const translations = Object.values(TOOL_I18N[t.id] ?? {}).flat();
+      label.dataset.search = [t.id, t.label, t.hint, ...translations, ...(t.searchAliases ?? [])].join(" ");
 
       const box = document.createElement("input");
       box.type = "checkbox";
@@ -478,8 +485,8 @@ function toggle(id: Tool, on: boolean) {
   const s = spec(id);
   if (on) {
     // 註記是互動式的，不能和批次功能混用；反之亦然。
-    if (s.exclusive) selected.clear();
-    else for (const other of [...selected]) if (spec(other).exclusive) selected.delete(other);
+    if (s.editorMode) selected.clear();
+    else for (const other of [...selected]) if (spec(other).editorMode) selected.delete(other);
 
     // 入口轉換工具彼此互斥，因為它們吃的來源格式不同。
     if (s.accepts) for (const other of [...selected]) if (spec(other).accepts) selected.delete(other);
@@ -695,6 +702,7 @@ function operationFor(id: Tool, minPages: number): object {
       return { kind: "decrypt", password };
     }
     case "annotate":
+    case "redact":
       throw new Error("註記是互動式的，不走批次流程");
   }
 }
@@ -734,12 +742,14 @@ async function runAll() {
   const usable = files.filter((f) => !f.error).map((f) => f.path);
   if (usable.length === 0) return;
 
-  if (chosen.some((t) => t.id === "annotate")) {
+  const editorMode = chosen[0]?.editorMode;
+  if (editorMode) {
+    if (editor) return;
     busy = true;
     render();
     try {
-      await edOpen(usable[0]);
-      files = [];
+      await edOpen(usable[0], editorMode);
+      files = files.filter((f) => f.path !== usable[0]);
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     } finally {
@@ -791,34 +801,55 @@ function saveFilters(name: string) {
 }
 
 async function saveOne(r: JobResult) {
-  const dest = await save({ defaultPath: r.name, filters: saveFilters(r.name) });
-  if (!dest) return;
+  if (savingResults) return;
+  const ui = UI_TEXT[getLang()];
+  savingResults = true;
+  render();
   try {
+    const dest = await save({ defaultPath: r.name, filters: saveFilters(r.name) });
+    if (!dest) return;
     await invoke("save_job", { id: r.id, dest });
     results = results.filter((x) => x.id !== r.id);
-    setStatus(`已儲存，暫存檔已抹除：${dest}`);
+    setStatus(ui.savedOne(dest));
   } catch (e) {
-    setStatus(String(e));
+    setStatus(ui.savingFailed(String(e)));
+  } finally {
+    savingResults = false;
+    render();
   }
-  render();
 }
 
 async function saveAll() {
-  const dir = await open({ directory: true, multiple: false, title: "選擇儲存資料夾" });
-  if (typeof dir !== "string") return;
-  let saved = 0;
-  for (const r of results.filter((x) => !x.error)) {
-    try {
-      // 用平台的分隔符組路徑——寫死 `\\` 在 macOS 會變成檔名的一部分
-      await invoke("save_job", { id: r.id, dest: await join(dir, r.name) });
-      results = results.filter((x) => x.id !== r.id);
-      saved++;
-    } catch (e) {
-      setStatus(String(e));
-    }
-  }
-  setStatus(`已儲存 ${saved} 個檔案到 ${dir}，暫存檔已全部抹除。`);
+  if (savingResults) return;
+  const ui = UI_TEXT[getLang()];
+  savingResults = true;
   render();
+  try {
+    const dir = await open({ directory: true, multiple: false, title: ui.saveFolder });
+    if (typeof dir !== "string") return;
+
+    let saved = 0;
+    let renamed = 0;
+    const failed: string[] = [];
+    for (const r of results.filter((x) => !x.error)) {
+      try {
+        const dest = await join(dir, r.name);
+        const actual = await invoke<string>("save_job", { id: r.id, dest, unique: true });
+        results = results.filter((x) => x.id !== r.id);
+        saved++;
+        if (actual !== dest) renamed++;
+      } catch (e) {
+        failed.push(`${r.name} — ${String(e)}`);
+      }
+    }
+    const summary = ui.savedBatch(saved, renamed, failed.length);
+    setStatus(failed.length ? `${summary} ${failed[0]}` : summary);
+  } catch (e) {
+    setStatus(ui.savingFailed(String(e)));
+  } finally {
+    savingResults = false;
+    render();
+  }
 }
 
 function renderResults() {
@@ -847,7 +878,8 @@ function renderResults() {
           : `<span class="flat">${fmt(r.out_bytes)}</span>`;
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.textContent = "儲存…";
+      btn.textContent = UI_TEXT[getLang()].saveOne;
+      btn.disabled = savingResults;
       btn.onclick = () => saveOne(r);
       li.append(meta, btn);
     }
@@ -876,8 +908,9 @@ function render() {
   }
 
   const chosen = orderedSelection();
-  const usable = files.filter((f) => !f.error).length;
-  const needsTwo = selected.has("merge") && usable < 2;
+  const usable = files.filter((f) => !f.error);
+  const needsTwo = selected.has("merge") && usable.length < 2;
+  const editorMode = chosen[0]?.editorMode;
 
   const lang = getLang();
   const ui = UI_TEXT[lang];
@@ -907,27 +940,30 @@ function render() {
   }
 
   runBtn.disabled =
-    busy || usable === 0 || chosen.length === 0 || needsTwo || (selected.has("annotate") && !!editor);
-  runBtn.textContent = busy ? ui.running : selected.has("annotate") ? ui.openEditor : ui.run;
+    busy || usable.length === 0 || chosen.length === 0 || needsTwo || (Boolean(editorMode) && !!editor);
+  const editorAction = editorMode === "redact" ? ui.openRedaction : ui.openEditor;
+  runBtn.textContent = busy ? ui.running : editorMode ? editorAction : ui.run;
   cancelBtn.hidden = !busy;
   cancelBtn.textContent = ui.cancel;
   clearBtn.textContent = ui.clear;
   saveAllBtn.textContent = ui.saveAll;
 
   $<HTMLElement>("plan").textContent =
-    usable === 0
+    usable.length === 0
       ? ui.planAddFiles(accepting().name)
       : chosen.length === 0
         ? ui.planPickTools
         : needsTwo
           ? ui.planNeedsTwo
-          : selected.has("annotate")
-            ? ui.planOpenEditor(files[0]?.name ?? "PDF")
-            : ui.planReady(usable, chosen.map(toolTitle).join(" → "));
+          : editorMode
+            ? (editorMode === "redact" ? ui.planRedact : ui.planOpenEditor)(usable[0].name)
+            : ui.planReady(usable.length, chosen.map(toolTitle).join(" → "));
 
   $<HTMLElement>("acceptHint").textContent = ui.acceptHint(accepting().name);
   saveAllBtn.hidden = !results.some((r) => !r.error);
+  saveAllBtn.disabled = savingResults;
   clearBtn.hidden = results.length === 0 && files.length === 0;
+  clearBtn.disabled = savingResults;
   dropEl.classList.toggle("compact", files.length > 0);
 }
 
@@ -942,8 +978,6 @@ const edEls = {
   hint: $<HTMLElement>("edHint"),
   mode: $<HTMLElement>("edMode"),
 };
-
-type EdMode = "text" | "ink" | "redact";
 
 let editor: Editor | null = null;
 let edPage = 0;
@@ -974,18 +1008,25 @@ async function edRender() {
   edPage = info.index;
   edEls.page.textContent = `${info.index + 1} / ${info.total}`;
   edEls.zoom.textContent = `${Math.round(editor.scale * 100)}%`;
-  edEls.hint.textContent = editor.dirty ? "有未儲存的變更" : "";
+  edEls.hint.textContent = editor.dirty ? UI_TEXT[getLang()].editorUnsaved : "";
 }
 
-async function edOpen(path: string) {
+async function edOpen(path: string, mode: EdMode) {
+  const ui = UI_TEXT[getLang()];
   edSource = path.split(/[\\/]/).pop() ?? path;
-  setStatus(`載入 ${edSource}…`);
+  setStatus(ui.editorLoading(edSource));
   const buf = await invoke<ArrayBuffer>("read_file_bytes", { path });
   editor = await Editor.open(new Uint8Array(buf));
   edPage = 0;
+  edSetMode(mode);
   edEls.panel.hidden = false;
-  await edRender();
-  setStatus(`已開啟 ${edSource}，共 ${editor.pageCount} 頁。`);
+  try {
+    await edRender();
+  } catch (error) {
+    edClose();
+    throw error;
+  }
+  setStatus(UI_TEXT[getLang()].editorOpened(edSource, editor.pageCount));
   render();
 }
 
@@ -994,23 +1035,21 @@ function edClose() {
   editor = null;
   edStrokes = [];
   edDrawing = false;
+  edRectFrom = null;
+  edSnapshot = null;
   edEls.panel.hidden = true;
   edEls.input.hidden = true;
   render();
 }
 
-const MODE_HINT: Record<EdMode, string> = {
-  text: "文字模式：點一下頁面任意處，輸入文字後按 Enter。",
-  ink: "手繪模式：在頁面上按住拖曳。放開時筆跡才會寫入，畫面會重畫一次。",
-  redact: "塗黑模式：拖出一塊矩形標記要移除的內容。存檔時會從檔案真的刪除，無法還原。",
-};
-
 function edSetMode(mode: EdMode) {
   edMode = mode;
   for (const [id, m] of [["edModeText", "text"], ["edModeInk", "ink"], ["edModeRedact", "redact"]] as const) {
-    $<HTMLButtonElement>(id).classList.toggle("active", mode === m);
+    const button = $<HTMLButtonElement>(id);
+    button.classList.toggle("active", mode === m);
+    button.setAttribute("aria-pressed", String(mode === m));
   }
-  edEls.mode.textContent = MODE_HINT[mode];
+  edEls.mode.textContent = UI_TEXT[getLang()].editorModeHint[mode];
   edEls.mode.classList.toggle("danger", mode === "redact");
 }
 
@@ -1070,9 +1109,9 @@ async function edCommitRedaction(to: CanvasPoint) {
   try {
     editor.markRedaction(from, to);
     await edRender();
-    setStatus(`已標記 ${editor.redactionCount} 塊塗黑區域。存檔時才會真的移除。`);
+    setStatus(UI_TEXT[getLang()].redactionMarked(editor.redactionCount));
   } catch (e) {
-    setStatus(`標記塗黑失敗：${e instanceof Error ? e.message : String(e)}`);
+    setStatus(UI_TEXT[getLang()].redactionMarkFailed(e instanceof Error ? e.message : String(e)));
     await edRender();
   }
 }
@@ -1243,6 +1282,12 @@ function applyLang() {
   const sumTitle = document.querySelector<HTMLElement>(".summary-title");
   if (sumTitle) sumTitle.textContent = ui.summaryTitle;
   $<HTMLInputElement>("toolFilter").placeholder = ui.filterPlaceholder;
+  for (const [id, label] of Object.entries(ui.editorLabels)) {
+    $<HTMLElement>(id).textContent = label;
+  }
+  edEls.input.placeholder = ui.editorNotePlaceholder;
+  edEls.hint.textContent = editor?.dirty ? ui.editorUnsaved : "";
+  edSetMode(edMode);
   buildToolCards();
   filterTools($<HTMLInputElement>("toolFilter").value);
   if (lastEngines) renderEngines(lastEngines);
@@ -1433,7 +1478,6 @@ $<HTMLInputElement>("toolFilter").oninput = (e) =>
 
 buildToolCards();
 applyLang();
-edSetMode("text");
 void loadFonts();
 void showEngines();
 render();

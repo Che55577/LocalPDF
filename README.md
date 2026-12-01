@@ -92,6 +92,8 @@ Grab the latest pre-built installer from [**GitHub Releases**](https://github.co
 | **macOS (Apple Silicon)** | `LocalPDF_*_aarch64.dmg` | Drag `LocalPDF.app` to `Applications` |
 | **Linux (Ubuntu / Debian)** | `LocalPDF_*_amd64.deb` / `.AppImage` | `sudo apt install ./LocalPDF_*_amd64.deb` (uses system `ghostscript` & `qpdf`) |
 
+The release workflow verifies the Linux installers on Ubuntu 22.04 and Debian 13 (x86-64). Install `ghostscript` and `qpdf` from your system package manager for operations that use those engines.
+
 <details>
 <summary><b>First-Launch Guide for Unsigned Builds & Sigstore Provenance Verification</b></summary>
 
@@ -164,11 +166,31 @@ localpdf merge part1.pdf part2.pdf -o combined.pdf
 
 # Compress PDF (extreme | recommended | low)
 localpdf compress report.pdf --level recommended -o report_small.pdf
-
-# AES-256 encrypt & decrypt (supply a password line via a trusted stdin pipe; never argv)
-localpdf encrypt secret.pdf --password-stdin -o encrypted.pdf
-localpdf decrypt encrypted.pdf --password-stdin -o unlocked.pdf
 ```
+
+For interactive encryption or decryption in Bash, read the password with echo disabled and pipe it into LocalPDF.
+
+```bash
+pdf_password() {
+  local password
+  if IFS= read -r -s -p 'PDF password: ' password; then
+    printf '\n' >&2
+    printf '%s\n' "$password"
+  fi
+}
+
+pdf_password | localpdf encrypt secret.pdf --password-stdin -o encrypted.pdf
+pdf_password | localpdf decrypt encrypted.pdf --password-stdin -o unlocked.pdf
+```
+
+In PowerShell 7.2 or later, use the masked prompt.
+
+```powershell
+Read-Host 'PDF password' -MaskInput | localpdf encrypt secret.pdf --password-stdin -o encrypted.pdf
+Read-Host 'PDF password' -MaskInput | localpdf decrypt encrypted.pdf --password-stdin -o unlocked.pdf
+```
+
+Automation can pipe one UTF-8 password line from a trusted secret provider. When encrypting with `--owner-password-stdin`, send the opening password on the first line and the owner password on the second.
 
 ---
 
