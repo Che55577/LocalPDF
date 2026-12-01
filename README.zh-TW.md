@@ -164,9 +164,9 @@ localpdf merge part1.pdf part2.pdf -o combined.pdf
 # 壓縮 PDF（extreme | recommended | low）
 localpdf compress report.pdf --level recommended -o report_small.pdf
 
-# AES-256 加密與解密
-localpdf encrypt secret.pdf --user-pw "MyPass123" -o encrypted.pdf
-localpdf decrypt encrypted.pdf --password "MyPass123" -o unlocked.pdf
+# AES-256 加密與解密（從可信 stdin 管道提供密碼，勿放入命令列）
+localpdf encrypt secret.pdf --password-stdin -o encrypted.pdf
+localpdf decrypt encrypted.pdf --password-stdin -o unlocked.pdf
 ```
 
 ---

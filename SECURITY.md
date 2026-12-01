@@ -6,14 +6,14 @@
 
 | 版本 | 支援狀態 |
 | :--- | :--- |
-| `0.1.x` (`main`) | 支援中 |
+| `0.2.x` (`main`) | 支援中 |
 
 ## 安全架構說明
 
 LocalPDF 處理使用者可能高度敏感的本機 PDF 與 Office 文件，並將悪意構造的輸入檔（Malicious PDF / Office / ZIP）視為不信任輸入（Untrusted Input）。主要安全防線包含：
 
 - **PostScript 沙箱**：呼叫 Ghostscript 時強制帶入 `-dSAFER`，封鎖檔案系統任意讀寫與外部指令執行。
-- **密碼零暴露**：呼叫 `qpdf` 時透過 `@-` 由標準輸入（`stdin`）傳遞密碼與參數，並立即關閉 `stdin`，避免密碼殘留於作業系統行程清單（Process List）或暫存檔。
+- **避免命令列密碼暴露**：CLI 只接受 stdin 密碼，GUI 與 CLI 都要求開啟密碼非空。呼叫 `qpdf` 時透過 `@-` 由標準輸入（`stdin`）傳遞密碼與參數，並立即關閉 `stdin`，避免密碼殘留於作業系統行程清單（Process List）或暫存檔。
 - **ZIP 炸彈防護**：修改 `.docx` 結構（`src-tauri/src/docxfont.rs`）時，限制單一項目展開上限（64 MB）與總展開大小上限（256 MB），超限時立即中止並回報錯誤。
 - **受控子行程與逾時清理**：所有外部命令透過 `src-tauri/src/platform.rs` 的 `run_with_timeout` 執行，以背景執行緒排空 `stdout` / `stderr` 防止管線死結，並支援逾時與使用者主動取消。
 - **暫存檔覆寫清理**：所有中間檔由 `src-tauri/src/ephemeral.rs` 管理，使用完畢後先以零覆寫（Zero-fill）並 `sync_all` 再刪除。

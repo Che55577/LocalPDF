@@ -76,10 +76,10 @@ fn translate(msg: &str) -> String {
 /// 加上密碼保護，一律使用 AES-256。
 ///
 /// `user` 是開啟檔案要輸入的密碼；`owner` 管的是列印、複製這類權限。
-/// 兩者留空的話 qpdf 會產生一個誰都能開的「加密」檔，沒有意義，所以擋掉。
+/// 開啟密碼不得為空；只有擁有者密碼時文件仍可無密碼開啟。
 pub fn encrypt(qpdf: &Path, input: &Path, output: &Path, user: &str, owner: &str) -> Result<()> {
-    if user.is_empty() && owner.is_empty() {
-        return Err("請至少設定一個密碼".into());
+    if user.is_empty() {
+        return Err("請設定 PDF 開啟密碼".into());
     }
     if user.contains('\n') || user.contains('\r') || owner.contains('\n') || owner.contains('\r') {
         return Err("密碼不能包含換行字元".into());
@@ -190,10 +190,17 @@ mod tests {
         let (Some(qpdf), Some(src)) = (locate(None), corpus()) else { return };
         let dir = workdir("empty");
         let err = encrypt(&qpdf, &src, &dir.join("x.pdf"), "", "").unwrap_err();
-        assert!(err.contains("至少設定一個密碼"), "{err}");
+        assert!(err.contains("開啟密碼"), "{err}");
     }
 
     /// 沒給擁有者密碼時要沿用使用者密碼——留空等於任何人都能移除保護。
+    #[test]
+    fn rejects_owner_only_encryption_before_starting_qpdf() {
+        let err = encrypt(Path::new("missing-qpdf"), Path::new("input.pdf"),
+            Path::new("output.pdf"), "", "owner-only").unwrap_err();
+        assert!(err.contains("開啟密碼"));
+    }
+
     #[test]
     fn blank_owner_password_falls_back_to_user() {
         let (Some(qpdf), Some(src)) = (locate(None), corpus()) else { return };

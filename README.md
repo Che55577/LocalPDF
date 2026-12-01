@@ -164,9 +164,9 @@ localpdf merge part1.pdf part2.pdf -o combined.pdf
 # Compress PDF (extreme | recommended | low)
 localpdf compress report.pdf --level recommended -o report_small.pdf
 
-# AES-256 encrypt & decrypt
-localpdf encrypt secret.pdf --user-pw "MyPass123" -o encrypted.pdf
-localpdf decrypt encrypted.pdf --password "MyPass123" -o unlocked.pdf
+# AES-256 encrypt & decrypt (supply a password line via a trusted stdin pipe; never argv)
+localpdf encrypt secret.pdf --password-stdin -o encrypted.pdf
+localpdf decrypt encrypted.pdf --password-stdin -o unlocked.pdf
 ```
 
 ---

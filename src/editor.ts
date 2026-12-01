@@ -252,7 +252,7 @@ export class Editor {
       }
       this.#redactions = 0;
       // 完整重寫，原始位元組不會留下
-      mode = "compress";
+      mode = "compress,garbage=deduplicate";
     }
     const bytes = this.#doc.saveToBuffer(mode).asUint8Array() as Uint8Array;
     this.#dirty = false;
