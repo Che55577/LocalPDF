@@ -113,36 +113,44 @@ fn squash(name: &str) -> String {
     bare.chars().filter(|c| !c.is_whitespace() && *c != '-').collect()
 }
 
-/// 幫一個字型名稱找出最合適的已安裝家族。
-///
-/// 依序試：完全相同 → 正規化後相同 → 其中一方是另一方的前綴。
-/// 前綴比對是關鍵，pdf2docx 寫出的 `DFKai` 要靠它才對得上 `DFKai-SB`。
+/// Match the actual output family before shared aliases. In particular, the
+/// Condensed variant may advertise the same typographic family as the regular face.
+/// Ranking rather than returning the first hit makes matching independent of directory order.
 fn resolve<'a>(name: &str, installed: &'a [Family]) -> Option<&'a Family> {
-    let key = name.trim().to_lowercase();
-    if let Some(hit) = installed.iter().find(|f| f.aliases.contains(&key)) {
-        return Some(hit);
-    }
+    let key = name.trim().rsplit_once('+').map(|(_, bare)| bare).unwrap_or(name.trim()).trim().to_lowercase();
     let target = squash(name);
     if target.is_empty() {
         return None;
     }
-
-    let mut best: Option<(usize, &Family)> = None;
-    for family in installed {
-        for alias in &family.aliases {
-            let other = squash(alias);
-            if other == target {
-                return Some(family);
-            }
-            if other.starts_with(&target) || target.starts_with(&other) {
-                // 名稱越短代表越接近本體，不是某個粗體／斜體變體
-                if best.map(|(s, _)| other.len() < s).unwrap_or(true) {
-                    best = Some((other.len(), family));
+    installed.iter().filter_map(|family| {
+        let canonical = family.latin.trim().to_lowercase();
+        let score = if canonical == key {
+            (0u8, 0usize)
+        } else if squash(&family.latin) == target {
+            (1, 0)
+        } else if family.aliases.contains(&key) {
+            (2, 0)
+        } else if family.aliases.iter().any(|alias| squash(alias) == target) {
+            (3, 0)
+        } else {
+            // Keep the existing truncated-name fallback (e.g. DFKai -> DFKai-SB).
+            let distance = family.aliases.iter().filter_map(|alias| {
+                let other = squash(alias);
+                if !other.is_empty() && (other.starts_with(&target) || target.starts_with(&other)) {
+                    Some(other.len().abs_diff(target.len()))
+                } else {
+                    None
                 }
-            }
-        }
-    }
-    best.map(|(_, f)| f)
+            }).min()?;
+            (4, distance)
+        };
+        Some((score, family))
+    }).min_by(|(a, fa), (b, fb)| {
+        a.cmp(b)
+            .then_with(|| fa.latin.cmp(&fb.latin))
+            .then_with(|| fb.cjk.is_some().cmp(&fa.cjk.is_some()))
+            .then_with(|| fa.cjk.cmp(&fb.cjk))
+    }).map(|(_, family)| family)
 }
 
 fn escape_xml_attr(val: &str) -> String {
@@ -300,6 +308,41 @@ mod tests {
         let east = found.for_attr("w:eastAsia");
         assert!(has_cjk(east), "w:eastAsia 應該用中文名稱，實得 {east}");
         assert!(!has_cjk(found.for_attr("w:ascii")), "w:ascii 應該用拉丁名");
+    }
+
+    fn fixture_family(latin: &str, aliases: &[&str]) -> Family {
+        Family {
+            latin: latin.into(),
+            aliases: aliases.iter().map(|a| a.to_lowercase()).collect(),
+            cjk: None,
+        }
+    }
+
+    #[test]
+    fn exact_family_beats_shared_typographic_alias_in_both_orders() {
+        let regular = fixture_family("DejaVu Sans", &["DejaVu Sans"]);
+        let condensed = fixture_family("DejaVu Sans Condensed", &["DejaVu Sans Condensed", "DejaVu Sans"]);
+        for installed in [
+            vec![condensed.clone(), regular.clone()],
+            vec![regular.clone(), condensed.clone()],
+        ] {
+            for name in ["DejaVu Sans", "ABCDEF+DejaVu Sans", "ABCDEF+DejaVu-Sans"] {
+                assert_eq!(resolve(name, &installed).unwrap().latin, "DejaVu Sans");
+            }
+            assert_eq!(resolve("ABCDEF+DejaVu Sans Condensed", &installed).unwrap().latin, "DejaVu Sans Condensed");
+        }
+    }
+
+    #[test]
+    fn truncated_name_prefers_closest_prefix_in_both_orders() {
+        let base = fixture_family("DFKai-SB", &["DFKai-SB"]);
+        let variant = fixture_family("DFKai-SB Bold", &["DFKai-SB Bold"]);
+        for installed in [
+            vec![variant.clone(), base.clone()],
+            vec![base.clone(), variant.clone()],
+        ] {
+            assert_eq!(resolve("DFKai", &installed).unwrap().latin, "DFKai-SB");
+        }
     }
 
     #[test]

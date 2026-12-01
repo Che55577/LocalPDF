@@ -686,7 +686,7 @@ function operationFor(id: Tool, minPages: number): object {
     case "encrypt": {
       const user = $<HTMLInputElement>("encUser").value;
       const owner = $<HTMLInputElement>("encOwner").value;
-      if (!user && !owner) throw new Error("「加密」請至少設定一個密碼");
+      if (!user) throw new Error("「加密」請設定 PDF 開啟密碼");
       return { kind: "encrypt", user, owner };
     }
     case "decrypt": {

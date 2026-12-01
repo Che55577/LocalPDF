@@ -8,7 +8,8 @@
 //! 要用的人才裝。這是一次性下載安裝，不是執行期連網取件，
 //! 「處理過程不連網」的宣稱不受影響。
 
-use std::io::Read;
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -21,12 +22,71 @@ type Result<T> = std::result::Result<T, String>;
 
 /// 擴充包最大允許解壓縮總量（600 MB，防止 ZIP 炸彈耗盡磁碟）。
 const MAX_PYEXT_TOTAL_BYTES: u64 = 600 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+const VERIFIED_MARKER: &str = ".localpdf-verified-archive-sha256";
+static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Trust the release-built digest embedded in the application, never a checksum
+/// supplied alongside an untrusted download. Existing v0.2.1 release digests
+/// are pinned for local builds of that version. New versions without a pin fail closed.
+fn trusted_digest() -> Option<&'static str> {
+    if let Some(digest) = option_env!("LOCALPDF_PYEXT_SHA256") {
+        return Some(digest);
+    }
+    if env!("CARGO_PKG_VERSION") != "0.2.1" {
+        return None;
+    }
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some("125726d1774b4c871b07e1feb4c3ee092cb72b0c69f7b24b11f2810fc1602799"),
+        ("macos", "aarch64") => Some("17ff972319dcc8b1df41306f652085719e1d9e24fbe249cc741e0b0f310ebdd9"),
+        ("linux", "x86_64") => Some("5705b712e145257002965c98452c75aea959baf5e011d80c49d7818e4b182129"),
+        _ => None,
+    }
+}
+
+fn verified_archive_bytes(path: &Path, expected: &str) -> Result<Vec<u8>> {
+    if expected.len() != 64 || !expected.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("擴充包缺少有效的內建 SHA-256".into());
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("無法開啟擴充包：{e}"))?;
+    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_ARCHIVE_BYTES {
+        return Err("擴充包壓縮檔超過 256 MiB".into());
+    }
+    // Hash the exact bounded snapshot that will be parsed, not a separately reopened file.
+    let mut bytes = Vec::new();
+    file.take(MAX_ARCHIVE_BYTES + 1).read_to_end(&mut bytes)
+        .map_err(|e| format!("無法讀取擴充包：{e}"))?;
+    if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
+        return Err("擴充包壓縮檔超過 256 MiB".into());
+    }
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err("擴充包 SHA-256 不符合本版本的官方發行檔，已拒絕安裝".into());
+    }
+    Ok(bytes)
+}
 
 /// 找出擴充包裡的 Python（Windows：`pyext/python.exe`；macOS/Linux：`pyext/bin/python3`）。
 ///
 /// 依序檢查打包資源、使用者資料目錄（透過介面一鍵匯入）、開發時 vendor/ 與執行檔旁目錄。
 pub fn locate(resource_dir: Option<&Path>) -> Option<PathBuf> {
-    crate::platform::find_bundled(resource_dir, crate::platform::bin::PYTHON, true)
+    // Release builds must not execute Python found beside an arbitrary executable.
+    // A resource explicitly bundled with the application is part of that application's trust boundary.
+    if let Some(p) = resource_dir.map(|r| r.join(crate::platform::bin::PYTHON)).filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    if let (Some(root), Some(expected)) = (crate::platform::user_data_dir(), trusted_digest()) {
+        let marker = root.join("pyext").join(VERIFIED_MARKER);
+        let python = root.join(crate::platform::bin::PYTHON);
+        if python.is_file() && std::fs::read_to_string(marker).ok().is_some_and(|v| v.trim().eq_ignore_ascii_case(expected)) {
+            return Some(python);
+        }
+    }
+    // Development-only, explicitly built local vendor directory.
+    #[cfg(debug_assertions)]
+    { return crate::platform::find_bundled(None, crate::platform::bin::PYTHON, false); }
+    #[cfg(not(debug_assertions))]
+    { None }
 }
 
 /// 從使用者下載的 `.zip` 擴充包壓縮檔安全解壓並安裝至 `target_root/pyext`。
@@ -34,9 +94,14 @@ pub fn locate(resource_dir: Option<&Path>) -> Option<PathBuf> {
 /// 具備 Zip-Slip 路徑穿越攔截、解壓大小上限保護，並在替換正式目錄前先執行 `version()`
 /// 驗證 `python + pdf2docx` 確實可用。
 pub fn install_archive(archive_path: &Path, target_root: &Path) -> Result<String> {
-    let file = std::fs::File::open(archive_path)
-        .map_err(|e| format!("無法開啟擴充包壓縮檔：{e}"))?;
-    let mut zip = zip::ZipArchive::new(file)
+    let expected = trusted_digest().ok_or("本版本未內建對應平台的官方擴充包 SHA-256")?;
+    install_archive_with_digest(archive_path, target_root, expected)
+}
+
+fn install_archive_with_digest(archive_path: &Path, target_root: &Path, expected: &str) -> Result<String> {
+    let _lock = INSTALL_LOCK.lock().map_err(|_| "擴充包安裝鎖定失敗".to_string())?;
+    let bytes = verified_archive_bytes(archive_path, expected)?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| format!("不是有效的 ZIP 擴充包格式：{e}"))?;
 
     let staging = target_root.join("pyext.installing");
@@ -147,6 +212,12 @@ pub fn install_archive(archive_path: &Path, target_root: &Path) -> Result<String
         }
     };
 
+    // This records a verified import for migration/version matching, not protection
+    // from malware already able to modify the user's application data.
+    if let Err(e) = std::fs::write(staging.join(VERIFIED_MARKER), expected) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("無法記錄擴充包驗證結果：{e}"));
+    }
     let final_dir = target_root.join("pyext");
     let _ = std::fs::remove_dir_all(&final_dir);
     std::fs::rename(&staging, &final_dir)
@@ -163,10 +234,9 @@ fn build_cmd(py: &Path) -> Command {
 }
 
 pub fn version(py: &Path) -> Result<String> {
-    let out = build_cmd(py)
-        .args(["-c", "import pdf2docx,sys;print(f'Python {sys.version_info.major}.{sys.version_info.minor} + pdf2docx')"])
-        .output()
-        .map_err(|e| format!("無法執行擴充包：{e}"))?;
+    let mut cmd = build_cmd(py);
+    cmd.args(["-c", "import pdf2docx,sys;print(f'Python {sys.version_info.major}.{sys.version_info.minor} + pdf2docx')"]);
+    let out = crate::platform::run_with_timeout(cmd, 15)?;
     if !out.status.success() {
         return Err("擴充包安裝不完整".into());
     }
@@ -313,6 +383,29 @@ mod tests {
     }
 
     #[test]
+    fn tampered_archive_is_rejected_before_staging_or_execution() {
+        let dir = workdir("bad-digest");
+        let archive = dir.join("extension.zip");
+        std::fs::write(&archive, b"untrusted archive").unwrap();
+        let target = dir.join("userdata");
+        let err = install_archive_with_digest(&archive, &target, &"00".repeat(32)).unwrap_err();
+        assert!(err.contains("SHA-256"), "{err}");
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn verified_snapshot_matches_only_pinned_bytes() {
+        let dir = workdir("good-digest");
+        let archive = dir.join("extension.zip");
+        let bytes = b"known fixture";
+        std::fs::write(&archive, bytes).unwrap();
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        assert_eq!(verified_archive_bytes(&archive, &digest).unwrap(), bytes.to_vec());
+        std::fs::write(&archive, b"changed fixture").unwrap();
+        assert!(verified_archive_bytes(&archive, &digest).is_err());
+    }
+
+    #[test]
     fn install_archive_rejects_zip_slip_and_cleans_up() {
         use std::io::Write;
         let dir = workdir("zipslip");
@@ -326,7 +419,8 @@ mod tests {
             zw.finish().unwrap();
         }
         let target = dir.join("userdata");
-        let err = install_archive(&zip_path, &target).unwrap_err();
+        let digest = format!("{:x}", Sha256::digest(std::fs::read(&zip_path).unwrap()));
+        let err = install_archive_with_digest(&zip_path, &target, &digest).unwrap_err();
         assert!(err.contains("不安全的相對路徑"), "應攔截路徑穿越：{err}");
         assert!(!dir.join("escaped.txt").exists(), "不該寫出目標目錄之外的檔案");
         assert!(!target.join("pyext.installing").exists(), "暫存安裝目錄應被清除");
@@ -346,7 +440,8 @@ mod tests {
             zw.finish().unwrap();
         }
         let target = dir.join("userdata");
-        let err = install_archive(&zip_path, &target).unwrap_err();
+        let digest = format!("{:x}", Sha256::digest(std::fs::read(&zip_path).unwrap()));
+        let err = install_archive_with_digest(&zip_path, &target, &digest).unwrap_err();
         assert!(err.contains("找不到預期執行檔"), "應回報缺執行檔：{err}");
         assert!(!target.join("pyext.installing").exists(), "暫存安裝目錄應被清除");
     }

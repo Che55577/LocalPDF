@@ -7,7 +7,7 @@
 //! 「覆寫刪除」**無法保證**原始資料真的被抹除。這裡的覆寫是盡力而為。
 //! 真正的保障是：暫存存在時間極短、範圍受控、且全程不連網。
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -27,7 +27,7 @@ pub fn sweep(root: &Path) {
     let Ok(entries) = fs::read_dir(root) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if fs::symlink_metadata(&path).map(|m| m.file_type().is_dir()).unwrap_or(false) {
             wipe_dir_all(&path);
         } else {
             wipe(&path);
@@ -37,10 +37,13 @@ pub fn sweep(root: &Path) {
 
 /// 遞迴將資料夾內所有檔案覆寫一輪後再移除整個目錄樹。
 pub fn wipe_dir_all(dir: &Path) {
+    if !fs::symlink_metadata(dir).map(|m| m.file_type().is_dir()).unwrap_or(false) {
+        return;
+    }
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            if fs::symlink_metadata(&path).map(|m| m.file_type().is_dir()).unwrap_or(false) {
                 wipe_dir_all(&path);
             } else {
                 wipe(&path);
@@ -52,7 +55,16 @@ pub fn wipe_dir_all(dir: &Path) {
 
 /// 覆寫一輪後刪除。失敗時仍會嘗試直接刪除。
 pub fn wipe(path: &Path) {
-    if let Ok(meta) = fs::metadata(path) {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if !meta.file_type().is_file() {
+            let _ = fs::remove_file(path);
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 { let _ = fs::remove_file(path); return; }
+        }
         let len = meta.len();
         if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
             let zeros = vec![0u8; WIPE_CHUNK.min(len.max(1) as usize)];
@@ -87,7 +99,14 @@ impl Ephemeral {
         fs::create_dir_all(root)?;
         let name = format!("{:032x}", rand_u128());
         let path = root.join(name);
-        File::create(&path)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(&path)?;
         Ok(Self { path, armed: true })
     }
 
@@ -179,6 +198,20 @@ mod tests {
         });
         let path = leaked.lock().unwrap().clone();
         assert!(!path.exists(), "panic 展開時 Drop 仍須抹除暫存檔");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn sweep_does_not_wipe_symlink_target() {
+        let parent = tmp_root();
+        let root = parent.join("eph");
+        fs::create_dir(&root).unwrap();
+        let target = parent.join("outside");
+        fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, root.join("link")).unwrap();
+        sweep(&root);
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+        fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]

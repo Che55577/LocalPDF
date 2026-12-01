@@ -75,11 +75,11 @@ LocalPDF Headless CLI — 本機離線 PDF 批次處理工具
   to-markdown <in.pdf> -o <out.md>
       抽取 PDF 文字並重組段落為 Markdown
 
-  encrypt <in.pdf> --user-pw <pw> [--owner-pw <pw>] -o <out.pdf>
-      以 AES-256 加密 PDF
+  encrypt <in.pdf> --password-stdin [--owner-password-stdin] -o <out.pdf>
+      以 AES-256 加密 PDF；stdin 第一行為開啟密碼，選用第二行為擁有者密碼
 
-  decrypt <in.pdf> --password <pw> -o <out.pdf>
-      提供正確密碼以移除 PDF 密碼保護
+  decrypt <in.pdf> --password-stdin -o <out.pdf>
+      從 stdin 第一行讀取密碼以移除 PDF 密碼保護
 
 通用選項 (Options):
   -h, --help       顯示此說明訊息
@@ -342,33 +342,79 @@ fn cmd_to_markdown(args: &[String]) -> Result<String, String> {
     Ok(format!("已轉換為 Markdown 並輸出至 {out}"))
 }
 
+fn password_args(args: &[String], encrypt: bool) -> Result<(bool, Vec<String>), String> {
+    if args.iter().any(|s| ["--user-pw", "--owner-pw", "--password"].iter()
+        .any(|flag| s.as_str() == *flag || s.starts_with(&format!("{flag}=")))) {
+        return Err("不再支援命令列明文密碼；請改用 --password-stdin".into());
+    }
+    if !args.iter().any(|s| s == "--password-stdin") {
+        return Err("請使用 --password-stdin 從標準輸入提供密碼".into());
+    }
+    let owner = args.iter().any(|s| s == "--owner-password-stdin");
+    if owner && !encrypt {
+        return Err("--owner-password-stdin 只適用於加密".into());
+    }
+    let rest = args.iter().filter(|s| s.as_str() != "--password-stdin" &&
+        s.as_str() != "--owner-password-stdin").cloned().collect();
+    Ok((owner, rest))
+}
+
+fn read_password_line(reader: &mut impl std::io::BufRead) -> Result<String, String> {
+    let mut value = String::new();
+    reader.read_line(&mut value).map_err(|_| "無法從 stdin 讀取密碼".to_string())?;
+    if value.ends_with('\n') {
+        value.pop();
+        if value.ends_with('\r') { value.pop(); }
+    }
+    if value.is_empty() || value.contains(['\r', '\n']) {
+        return Err("密碼不能為空或包含換行字元".into());
+    }
+    Ok(value)
+}
+
 fn cmd_encrypt(args: &[String]) -> Result<String, String> {
-    let (out, rem) = take_opt(args, "-o")?;
-    let (user_pw, rem) = take_opt(&rem, "--user-pw")?;
-    let (owner_pw, inputs) = take_opt(&rem, "--owner-pw")?;
-    let out = out.ok_or("請使用 `-o <out.pdf>` 指定輸出檔案路徑")?;
-    let user = user_pw.unwrap_or_default();
-    let owner = owner_pw.unwrap_or_default();
-    let src = inputs.first().ok_or("請提供輸入 PDF 檔案路徑")?;
+    let (has_owner, args) = password_args(args, true)?;
+    let (out, inputs) = take_opt(&args, "-o")?;
+    let out = out.ok_or("請使用 -o 指定輸出檔案路徑")?;
+    if inputs.len() != 1 { return Err("請提供一個輸入 PDF 檔案路徑".into()); }
+    let mut stdin = std::io::stdin().lock();
+    let user = read_password_line(&mut stdin)?;
+    let owner = if has_owner { read_password_line(&mut stdin)? } else { String::new() };
     let qpdf_bin = crypt::locate(None).ok_or("找不到 qpdf 加密引擎")?;
-    crypt::encrypt(&qpdf_bin, Path::new(src), Path::new(&out), &user, &owner)?;
+    crypt::encrypt(&qpdf_bin, Path::new(&inputs[0]), Path::new(&out), &user, &owner)?;
     Ok(format!("已以 AES-256 加密並輸出至 {out}"))
 }
 
 fn cmd_decrypt(args: &[String]) -> Result<String, String> {
-    let (out, rem) = take_opt(args, "-o")?;
-    let (pw, inputs) = take_opt(&rem, "--password")?;
-    let out = out.ok_or("請使用 `-o <out.pdf>` 指定輸出檔案路徑")?;
-    let password = pw.ok_or("請使用 `--password <pw>` 提供 PDF 密碼")?;
-    let src = inputs.first().ok_or("請提供輸入 PDF 檔案路徑")?;
+    let (_, args) = password_args(args, false)?;
+    let (out, inputs) = take_opt(&args, "-o")?;
+    let out = out.ok_or("請使用 -o 指定輸出檔案路徑")?;
+    if inputs.len() != 1 { return Err("請提供一個輸入 PDF 檔案路徑".into()); }
+    let password = read_password_line(&mut std::io::stdin().lock())?;
     let qpdf_bin = crypt::locate(None).ok_or("找不到 qpdf 解密引擎")?;
-    crypt::decrypt(&qpdf_bin, Path::new(src), Path::new(&out), &password)?;
+    crypt::decrypt(&qpdf_bin, Path::new(&inputs[0]), Path::new(&out), &password)?;
     Ok(format!("已解密並輸出至 {out}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_plaintext_password_flags() {
+        for flag in ["--user-pw", "--owner-pw", "--password", "--password=secret"] {
+            assert!(password_args(&[flag.into(), "secret".into()], true).is_err());
+        }
+        assert!(password_args(&["--password-stdin".into()], false).is_ok());
+    }
+
+    #[test]
+    fn stdin_password_preserves_spaces_and_accepts_crlf() {
+        let mut reader = std::io::Cursor::new(b" secret \r\nowner\n");
+        assert_eq!(read_password_line(&mut reader).unwrap(), " secret ");
+        assert_eq!(read_password_line(&mut reader).unwrap(), "owner");
+        assert!(read_password_line(&mut reader).is_err());
+    }
 
     fn corpus(name: &str) -> Option<PathBuf> {
         let p = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -110,10 +110,19 @@ pub fn version(soffice: &Path) -> Result<String> {
 ///
 /// `workdir` 必須位於受管理的暫存根目錄底下——LibreOffice 只能指定輸出資料夾、
 /// 不能指定檔名，所以會先落地在這裡，再搬到 `output`。
+struct WorkdirGuard<'a>(&'a Path);
+
+impl Drop for WorkdirGuard<'_> {
+    fn drop(&mut self) {
+        crate::ephemeral::wipe_dir_all(self.0);
+    }
+}
+
 pub fn to_pdf(soffice: &Path, input: &Path, workdir: &Path, output: &Path) -> Result<()> {
     if !is_supported(input) {
         return Err("這個格式不支援轉檔".into());
     }
+    let _cleanup = WorkdirGuard(workdir);
     let profile = workdir.join("profile");
     let outdir = workdir.join("out");
     std::fs::create_dir_all(&outdir).map_err(|e| format!("無法建立暫存資料夾：{e}"))?;
@@ -152,7 +161,6 @@ pub fn to_pdf(soffice: &Path, input: &Path, workdir: &Path, output: &Path) -> Re
         .or_else(|_| std::fs::copy(&produced, output).map(|_| ()))
         .map_err(|e| format!("無法取回轉檔結果：{e}"))?;
     // 遞迴抹除 LibreOffice 產生的中間檔與 profile 目錄，落實暫存零覆寫承諾
-    crate::ephemeral::wipe_dir_all(workdir);
     Ok(())
 }
 
@@ -218,6 +226,17 @@ mod tests {
 
         to_pdf(&soffice, &src, &work, &dir.join("o.pdf")).unwrap();
         assert!(!work.exists(), "轉檔用的暫存資料夾應該被移除");
+    }
+
+    #[test]
+    fn cleans_workdir_when_engine_cannot_start() {
+        let dir = workdir("failed-engine");
+        let src = dir.join("s.txt");
+        std::fs::write(&src, "test").unwrap();
+        let work = dir.join("work");
+        let result = to_pdf(&dir.join("missing-soffice"), &src, &work, &dir.join("o.pdf"));
+        assert!(result.is_err());
+        assert!(!work.exists());
     }
 
     #[test]
