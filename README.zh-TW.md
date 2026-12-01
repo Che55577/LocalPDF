@@ -116,7 +116,8 @@
 
 1. **啟用「PDF 轉 Word」（Python 離線擴充包 `pyext`）**：
    - 於 [GitHub Releases](https://github.com/Che55577/LocalPDF/releases) 下載對應平台的 `localpdf-pyext-*.zip`。
-   - 開啟 LocalPDF，點擊頁尾或「PDF 轉 Word」面板中的 **「匯入擴充包 (.zip)」** 即可一鍵驗證並啟用（免管理員權限、免重啟、100% 離線）。
+   - 請使用對應版本及平台的官方 ZIP；App 會先比對內建 SHA-256，再解壓與執行。未經驗證的舊擴充包須重新匯入。
+    - 開啟 LocalPDF，點擊頁尾或「PDF 轉 Word」面板中的 **「匯入擴充包 (.zip)」** 即可一鍵驗證並啟用（免管理員權限、免重啟、100% 離線）。
 2. **啟用「Office 轉 PDF」（LibreOffice）**：
    - LocalPDF 會自動偵測系統已安裝的 LibreOffice。若尚未安裝：
      ```bash

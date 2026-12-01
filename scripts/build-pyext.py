@@ -17,6 +17,7 @@ Windows 與 macOS 統一使用 Astral 維護的 python-build-standalone（可搬
   LOCALPDF_ARCH=x86_64 python scripts/build-pyext.py   # macOS 上跨架構建立時可指定
 產出: vendor/pyext/（可直接打包成擴充包安裝檔）
 """
+import hashlib
 import os
 import platform
 import shutil
@@ -48,6 +49,17 @@ TARGETS = {
     ("linux", "amd64"): "x86_64-unknown-linux-gnu",
     ("linux", "aarch64"): "aarch64-unknown-linux-gnu",
     ("linux", "arm64"): "aarch64-unknown-linux-gnu",
+}
+
+# Published asset SHA-256 values from Astral's 20261021 release metadata.
+# Update together with PBS_TAG / PY_VERSION; do not derive from the downloaded file.
+PBS_SHA256 = {
+    "aarch64-apple-darwin": "1d1335d9d526bc37061af3fe72b0edd88056d7e7d9488eb631946b10b4ab97bb",
+    "x86_64-apple-darwin": "2a9df73aa8f6ff595f912dfb642c7933f604f5c6e24234fd524cb77b2629b9fc",
+    "aarch64-pc-windows-msvc": "1e4e12c217653c80d4f03184097dae4919a48ba627fd9a92731d0fdf8197b330",
+    "x86_64-pc-windows-msvc": "7222d3245519b9f2e786b085af65a3fac06dffa1ddfbe27821ad9b75f2d98c62",
+    "aarch64-unknown-linux-gnu": "a2364356a17f63de74120a55d5af1f8ae56b8e700c9d43f478ba90e2f543f3a6",
+    "x86_64-unknown-linux-gnu": "224ca8be2d28841e7a382a27c51e74f4ed0aabe249a79294684e782363165948",
 }
 
 # pdf2docx 預設會拉進完整的 opencv-python（112 MB）。headless 版少了 GUI 相關的
@@ -111,15 +123,27 @@ def site_packages(root: Path) -> Path:
     return next((root / "lib").glob("python3.*/site-packages"))
 
 
-def fetch(url: str, dest: Path) -> Path:
+def sha256_file(path: Path) -> str:
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def fetch(url: str, dest: Path, expected_sha256: str) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
-        print(f"  已快取 {dest.name}")
-        return dest
+        if sha256_file(dest) == expected_sha256:
+            print(f"  已驗證快取 {dest.name}")
+            return dest
+        dest.unlink()
     print(f"  下載 {url}")
     part = dest.with_suffix(dest.suffix + ".part")
-    urllib.request.urlretrieve(url, part)
-    part.replace(dest)
+    try:
+        urllib.request.urlretrieve(url, part)
+        if sha256_file(part) != expected_sha256:
+            raise ValueError(f"Python runtime SHA-256 mismatch: {dest.name}")
+        part.replace(dest)
+    finally:
+        part.unlink(missing_ok=True)
     return dest
 
 
@@ -192,10 +216,8 @@ def extract_pbs(archive: Path, dest: Path) -> None:
     if tmp.exists():
         shutil.rmtree(tmp, ignore_errors=True)
     with tarfile.open(archive, "r:gz") as tar:
-        try:
-            tar.extractall(tmp, filter="data")
-        except TypeError:
-            tar.extractall(tmp)
+        # Never fall back to fully trusted extraction on an old Python.
+        tar.extractall(tmp, filter="data")
     inner = tmp / "python"
     if dest.exists():
         shutil.rmtree(dest, ignore_errors=True)
@@ -214,7 +236,7 @@ def main() -> None:
     DEST.parent.mkdir(parents=True, exist_ok=True)
 
     print(f"1. 取得可搬移版 Python（{triple}）")
-    archive = fetch(url, CACHE / archive_name)
+    archive = fetch(url, CACHE / archive_name, PBS_SHA256[triple])
     extract_pbs(archive, DEST)
 
     python = python_bin(DEST)

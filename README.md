@@ -116,7 +116,8 @@ LocalPDF is an independent open-source project without paid Apple Developer ID /
 
 1. **Enable "PDF to Word" (`pyext`)**:
    - Download `localpdf-pyext-<Platform>.zip` from [GitHub Releases](https://github.com/Che55577/LocalPDF/releases).
-   - Open LocalPDF → click **"Import Extension (.zip)"** in the footer or inside the "PDF to Word" panel → select the `.zip` file (no admin privileges or restart needed; works 100% offline).
+   - Use the matching platform/release archive. The application checks its embedded official SHA-256 before unpacking or executing it. Older installations without a verified-import marker must be reimported.
+    - Open LocalPDF → click **"Import Extension (.zip)"** in the footer or inside the "PDF to Word" panel → select the `.zip` file (no admin privileges or restart needed; works 100% offline).
 2. **Enable "Office to PDF" (LibreOffice)**:
    - LocalPDF auto-detects installed LibreOffice:
      ```bash

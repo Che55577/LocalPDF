@@ -73,6 +73,26 @@ jobs:
       - name: 取得 Ghostscript 與 qpdf
         run: npm run fetch:vendor
 
+      - name: 建置 Python 擴充包（pyext）
+        run: python scripts/build-pyext.py
+
+      - name: 封裝擴充包壓縮檔（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path vendor/pyext -DestinationPath "localpdf-pyext-Windows-${{ runner.arch }}.zip" -Force
+
+      - name: 封裝擴充包壓縮檔（macOS / Linux）
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cd vendor
+          zip -ry "../localpdf-pyext-${{ runner.os }}-${{ runner.arch }}.zip" pyext
+
+      - name: Embed trusted extension SHA-256 in this platform's app build
+        shell: bash
+        run: python scripts/pin-pyext.py
+
       - name: 打包 Tauri 安裝檔並發佈至 GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -90,22 +110,6 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
-
-      - name: 建置 Python 擴充包（pyext）
-        run: python scripts/build-pyext.py
-
-      - name: 封裝擴充包壓縮檔（Windows）
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Compress-Archive -Path vendor/pyext -DestinationPath "localpdf-pyext-Windows-${{ runner.arch }}.zip" -Force
-
-      - name: 封裝擴充包壓縮檔（macOS / Linux）
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          cd vendor
-          zip -ry "../localpdf-pyext-${{ runner.os }}-${{ runner.arch }}.zip" pyext
 
       - name: 附加擴充包至 GitHub Release（Windows）
         if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
