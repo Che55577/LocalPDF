@@ -163,10 +163,9 @@ fn build_cmd(py: &Path) -> Command {
 }
 
 pub fn version(py: &Path) -> Result<String> {
-    let out = build_cmd(py)
-        .args(["-c", "import pdf2docx,sys;print(f'Python {sys.version_info.major}.{sys.version_info.minor} + pdf2docx')"])
-        .output()
-        .map_err(|e| format!("無法執行擴充包：{e}"))?;
+    let mut cmd = build_cmd(py);
+    cmd.args(["-c", "import pdf2docx,sys;print(f'Python {sys.version_info.major}.{sys.version_info.minor} + pdf2docx')"]);
+    let out = crate::platform::run_with_timeout(cmd, 15)?;
     if !out.status.success() {
         return Err("擴充包安裝不完整".into());
     }

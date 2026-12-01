@@ -111,6 +111,10 @@ fn embed_png(doc: &mut Document, data: &[u8], name: &str) -> Result<Embedded> {
     let size = reader
         .output_buffer_size()
         .ok_or_else(|| format!("{name}：PNG 尺寸過大，無法處理"))?;
+    // Bound decoded pixel storage before allocation; arithmetic overflow checks alone are insufficient.
+    if size > 160 * 1024 * 1024 {
+        return Err(format!("{name}：PNG 解碼後超過 160 MiB 上限"));
+    }
     let mut buf = vec![0u8; size];
     let info = reader
         .next_frame(&mut buf)

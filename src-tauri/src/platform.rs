@@ -112,7 +112,12 @@ pub fn run_with_timeout_stdin(
     let err_thread = std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(ref mut r) = err_pipe {
-            let _ = r.read_to_end(&mut buf);
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = r.read(&mut chunk) {
+                if n == 0 { break; }
+                let remaining = (8usize * 1024 * 1024).saturating_sub(buf.len());
+                buf.extend_from_slice(&chunk[..n.min(remaining)]);
+            }
         }
         buf
     });
