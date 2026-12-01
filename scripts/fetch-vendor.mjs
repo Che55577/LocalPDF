@@ -238,11 +238,26 @@ async function ghostscript() {
       SHA256[gsExeName],
     );
     // 官方只提供 NSIS 安裝器，但它其實是壓縮包，用 7-Zip 解開即可，不必真的安裝。
-    // msiexec 的 administrative install（/a）只是解開 MSI，不需要管理員權限。
-    const sevenZip = join(CACHE, "7zx", "Files", "7-Zip", "7z.exe");
-    if (!existsSync(sevenZip)) {
+    // GitHub-hosted Windows runners ship 7-Zip. Prefer the runner-managed
+    // executable at its absolute Program Files path, never a workspace/PATH binary.
+    let sevenZip;
+    if (process.env.GITHUB_ACTIONS === "true" && process.env.ProgramFiles) {
+      const installed = join(process.env.ProgramFiles, "7-Zip", "7z.exe");
+      if (existsSync(installed) && capture(installed, ["i"])) {
+        sevenZip = installed;
+        log("使用 GitHub Actions runner 預裝的 7-Zip");
+      }
+    }
+    if (!sevenZip) {
+      // Local builds retain the SHA-256-pinned MSI fallback. Re-extract
+      // the verified archive instead of trusting a previously unpacked executable.
       const msi = await download(SEVENZIP_MSI, join(CACHE, "7z.msi"), SHA256["7z2602-x64.msi"]);
-      run("msiexec", ["/a", msi, "/qn", `TARGETDIR=${join(CACHE, "7zx")}`]);
+      const extracted = join(CACHE, "7zx");
+      rmSync(extracted, { recursive: true, force: true });
+      run(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "msiexec.exe"),
+        ["/a", msi, "/qn", `TARGETDIR=${extracted}`]);
+      sevenZip = join(extracted, "Files", "7-Zip", "7z.exe");
+      if (!existsSync(sevenZip)) throw new Error("7-Zip 安裝檔未產生預期的執行檔");
     }
     const raw = join(CACHE, "gs_raw");
     rmSync(raw, { recursive: true, force: true });
