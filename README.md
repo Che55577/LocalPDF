@@ -10,6 +10,8 @@
 > **Stop uploading contracts, IDs, payroll, and medical PDFs to random cloud websites.**  
 > **LocalPDF** is a **~25 MB, 100% offline desktop PDF toolbox** built with **Rust, Tauri v2, and MuPDF WASM** — zero network dependencies, zero telemetry, true content-stream redaction, deterministic multi-step pipeline chaining, and a built-in headless CLI.
 
+**[Watch the 28-second redaction demo (MP4)](docs/assets/localpdf-redaction-demo.mp4)** · Browser demo using LocalPDF's editor. Poppler verifies that the exported PDF drops the sample name and preserves the clause ID.
+
 <p align="center">
   <img src="docs/assets/architecture-pipeline.png" alt="LocalPDF 5-Engine Architecture and Deterministic Pipeline" width="100%" />
 </p>
