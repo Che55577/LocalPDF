@@ -7,14 +7,33 @@
 
 [English](README.md) | **繁體中文**
 
-> **別再把合約、身分證、薪資單與病歷上傳到免費線上 PDF 網站了。**  
-> **LocalPDF** 是一款僅約 **25 MB、100% 本機離線運作的跨平台 PDF 工具箱**（Rust + Tauri v2 + MuPDF WASM）——零網路依賴、零遙測、底層串流真塗黑、確定性多工管線串接，並內建 Headless CLI 命令列模式。
+**[下載最新版](https://github.com/Che55577/LocalPDF/releases/latest)** · [Windows、macOS、Linux 安裝說明](#下載與安裝)
 
-**[觀看 28 秒 PDF 塗黑示範（MP4）](docs/assets/localpdf-redaction-demo.mp4)** · 瀏覽器展示版使用 LocalPDF 編輯器。以 Poppler 驗證匯出檔，示範姓名搜尋為 0 筆，條款編號仍可搜尋。
+LocalPDF 是一款開源桌面 PDF 工具，可在本機離線塗黑、壓縮和批次處理文件。
 
-<p align="center">
-  <img src="docs/assets/architecture-pipeline.png" alt="LocalPDF 五大專職引擎架構與確定性管線" width="100%" />
-</p>
+[![虛構合約塗黑前後對照。MAYA LIN 由 1 筆降為 0 筆，條款 SEC-204 仍可搜尋。](docs/assets/redaction-proof.png)](#自己驗證塗黑結果)
+
+### 自己驗證塗黑結果
+
+[觀看 28 秒示範](docs/assets/localpdf-redaction-demo.mp4) · [原始 PDF](docs/demo/sample-agreement.pdf?raw=true) · [塗黑後 PDF](docs/demo/sample-agreement-redacted.pdf?raw=true)
+
+用 PDF 閱讀器開啟兩份虛構文件並搜尋 `MAYA LIN`。原檔為 1 筆，塗黑匯出檔為 0 筆。`SEC-204` 在兩份檔案都能找到。範例由 LocalPDF 的編輯器與 MuPDF 匯出。
+
+<details>
+<summary>用 Poppler 命令列驗證</summary>
+
+將兩份 PDF 下載至同一個資料夾，再執行：
+
+```bash
+for pdf in sample-agreement.pdf sample-agreement-redacted.pdf; do
+  printf '%s\n' "$pdf"
+  pdftotext "$pdf" - | grep -Fo -e 'MAYA LIN' -e 'SEC-204'
+done
+```
+
+原檔會列出兩個字串。塗黑匯出檔只會列出 `SEC-204`。
+
+</details>
 
 ---
 
@@ -215,6 +234,10 @@ PDF 格式本質上是「帶有絕對座標的字元繪製指令」，檔案內�
 ---
 
 ## 從原始碼建置與開發
+
+<p align="center">
+  <img src="docs/assets/architecture-pipeline.png" alt="LocalPDF 五大專職引擎架構與確定性管線" width="100%" />
+</p>
 
 完整的技術架構、引擎分工與實測基準數據，請參閱 [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md)。
 
