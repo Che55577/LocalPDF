@@ -2,6 +2,9 @@ name: Release
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "src-tauri/tauri.conf.json"
     tags:
       - "v*"
   workflow_dispatch:
@@ -23,11 +26,50 @@ env:
   PYTHONIOENCODING: "utf-8"
 
 jobs:
+  plan:
+    runs-on: ubuntu-22.04
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check release intent
+        id: plan
+        env:
+          PREVIOUS_SHA: ${{ github.event.before }}
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
+          tag="v$version"
+          git check-ref-format "refs/tags/$tag"
+          build=true
+          publish=false
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [[ "$GITHUB_REF_NAME" != "$tag" ]]; then
+              echo "Release tag $GITHUB_REF_NAME does not match app version $tag" >&2
+              exit 1
+            fi
+            publish=true
+          elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            old_version=$(git show "$PREVIOUS_SHA:src-tauri/tauri.conf.json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
+            if [[ "$old_version" == "$version" ]]; then
+              build=false
+            else
+              publish=true
+            fi
+          fi
+          printf 'build=%s\npublish=%s\ntag=%s\n' "$build" "$publish" "$tag" >> "$GITHUB_OUTPUT"
+
   verify:
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
     uses: ./.github/workflows/ci.yml
 
   build-bundles:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -123,7 +165,7 @@ jobs:
                 X64) arch=x64 ;;
                 *) exit 1 ;;
               esac
-              cp "$bundle"/macos/LocalPDF.app.tar.gz "release-assets/LocalPDF_${arch}.app.tar.gz"
+              tar -czf "release-assets/LocalPDF_${arch}.app.tar.gz" -C "$bundle/macos" LocalPDF.app
               ;;
             *) exit 1 ;;
           esac
@@ -150,8 +192,8 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    needs: [verify, build-bundles]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [plan, verify, build-bundles]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -166,13 +208,8 @@ jobs:
           path: dist-assets
           merge-multiple: true
 
-      - name: 確認標籤及三平台安裝檔
+      - name: 確認三平台安裝檔
         run: |
-          version=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "Release tag $GITHUB_REF_NAME does not match app version v$version" >&2
-            exit 1
-          fi
           shopt -s nullglob
           cd dist-assets
           patterns=(
@@ -196,9 +233,27 @@ jobs:
       - name: 上傳完整產物並正式發佈
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          tag="$GITHUB_REF_NAME"
-          cat > release-notes.md <<'NOTES'
+          tag="$RELEASE_TAG"
+          target=$(git rev-parse 'HEAD^{commit}')
+          if git ls-remote --exit-code --refs origin "refs/tags/$tag" >/dev/null; then
+            git fetch --no-tags origin "refs/tags/$tag"
+            if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$target" ]]; then
+              echo "Release tag $tag already points to a different commit" >&2
+              exit 1
+            fi
+          else
+            status=$?
+            if [[ "$status" != 2 ]]; then exit "$status"; fi
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$tag" -f "sha=$target" --silent
+          fi
+          notes="docs/releases/$tag.md"
+          if [[ ! -f "$notes" ]]; then notes=/dev/null; fi
+          cat "$notes" > release-notes.md
+          cat >> release-notes.md <<'NOTES'
+
           ### 📥 Download Guide / 下載指南
           - **Windows (x64)**: Download `LocalPDF_*_x64-setup.exe`.
           - **macOS (Apple Silicon)**: Download `LocalPDF_*_aarch64.dmg`.

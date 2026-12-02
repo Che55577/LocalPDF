@@ -7,14 +7,33 @@
 
 **English** | [繁體中文](README.zh-TW.md)
 
-> **Stop uploading contracts, IDs, payroll, and medical PDFs to random cloud websites.**  
-> **LocalPDF** is a **~25 MB, 100% offline desktop PDF toolbox** built with **Rust, Tauri v2, and MuPDF WASM** — zero network dependencies, zero telemetry, true content-stream redaction, deterministic multi-step pipeline chaining, and a built-in headless CLI.
+**[Download the latest version](https://github.com/Che55577/LocalPDF/releases/latest)** · [Install on Windows, macOS, or Linux](#download--installation)
 
-**[Watch the 28-second redaction demo (MP4)](docs/assets/localpdf-redaction-demo.mp4)** · Browser demo using LocalPDF's editor. Poppler verifies that the exported PDF drops the sample name and preserves the clause ID.
+LocalPDF is an open-source desktop PDF toolbox for offline redaction, compression, and batch processing.
 
-<p align="center">
-  <img src="docs/assets/architecture-pipeline.png" alt="LocalPDF 5-Engine Architecture and Deterministic Pipeline" width="100%" />
-</p>
+[![Fictional PDF before and after redaction. MAYA LIN has 1 search match before and 0 after. Clause SEC-204 is retained.](docs/assets/redaction-proof.png)](#verify-a-redaction)
+
+### Verify a redaction
+
+[Watch the 28-second demo](docs/assets/localpdf-redaction-demo.mp4) · [Original PDF](docs/demo/sample-agreement.pdf?raw=true) · [Redacted PDF](docs/demo/sample-agreement-redacted.pdf?raw=true)
+
+Open both fictional PDFs and search for `MAYA LIN`. The original has one match and the redacted export has zero. Search for `SEC-204` to confirm the clause is still present in both. The editor and MuPDF used to export the sample are from LocalPDF.
+
+<details>
+<summary>Verify with Poppler on the command line</summary>
+
+Save both PDFs in the current directory, then run:
+
+```bash
+for pdf in sample-agreement.pdf sample-agreement-redacted.pdf; do
+  printf '%s\n' "$pdf"
+  pdftotext "$pdf" - | grep -Fo -e 'MAYA LIN' -e 'SEC-204'
+done
+```
+
+The original lists both terms. The redacted export lists only `SEC-204`.
+
+</details>
 
 ---
 
@@ -215,6 +234,10 @@ High-fidelity PDF-to-Word reconstruction relies on `pdf2docx`, `PyMuPDF`, and `O
 ---
 
 ## Build from Source & Benchmarks
+
+<p align="center">
+  <img src="docs/assets/architecture-pipeline.png" alt="LocalPDF 5-Engine Architecture and Deterministic Pipeline" width="100%" />
+</p>
 
 See [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) for deep technical details and [`bench/`](bench/) for reproducible benchmark scripts.
 
