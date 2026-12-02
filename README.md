@@ -7,7 +7,9 @@
 
 **English** | [繁體中文](README.zh-TW.md)
 
-**[Download the latest version](https://github.com/Che55577/LocalPDF/releases/latest)** · [Install on Windows, macOS, or Linux](#download--installation)
+**Download v0.3.0** · [Windows x64](https://github.com/Che55577/LocalPDF/releases/download/v0.3.0/LocalPDF_0.3.0_x64-setup.exe) · [macOS Apple Silicon](https://github.com/Che55577/LocalPDF/releases/download/v0.3.0/LocalPDF_0.3.0_aarch64.dmg) · [Linux .deb](https://github.com/Che55577/LocalPDF/releases/download/v0.3.0/LocalPDF_0.3.0_amd64.deb) · [Linux AppImage](https://github.com/Che55577/LocalPDF/releases/download/v0.3.0/LocalPDF_0.3.0_amd64.AppImage)
+
+[Latest release and all assets](https://github.com/Che55577/LocalPDF/releases/latest) · [Installation help](#download--installation)
 
 LocalPDF is an open-source desktop PDF toolbox for offline redaction, compression, and batch processing.
 

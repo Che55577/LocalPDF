@@ -7,7 +7,9 @@
 
 [English](README.md) | **繁體中文**
 
-**[下載最新版](https://github.com/Che55577/LocalPDF/releases/latest)** · [Windows、macOS、Linux 安裝說明](#下載與安裝)
+**下載 v0.3.0** · [Windows x64](https://github.com/Che55577/LocalPDF/releases/download/v0.3.0/LocalPDF_0.3.0_x64-setup.exe) · [macOS Apple Silicon](https://github.com/Che55577/LocalPDF/releases/download/v0.3.0/LocalPDF_0.3.0_aarch64.dmg) · [Linux .deb](https://github.com/Che55577/LocalPDF/releases/download/v0.3.0/LocalPDF_0.3.0_amd64.deb) · [Linux AppImage](https://github.com/Che55577/LocalPDF/releases/download/v0.3.0/LocalPDF_0.3.0_amd64.AppImage)
+
+[查看最新版與所有檔案](https://github.com/Che55577/LocalPDF/releases/latest) · [安裝說明](#下載與安裝)
 
 LocalPDF 是一款開源桌面 PDF 工具，可在本機離線塗黑、壓縮和批次處理文件。
 
