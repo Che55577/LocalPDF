@@ -101,7 +101,7 @@ jobs:
         run: python scripts/pin-pyext.py
 
       - name: 打包 Tauri 安裝檔
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
 
       - name: 收集平台安裝檔與擴充包
         shell: bash
