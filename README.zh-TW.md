@@ -10,6 +10,8 @@
 > **別再把合約、身分證、薪資單與病歷上傳到免費線上 PDF 網站了。**  
 > **LocalPDF** 是一款僅約 **25 MB、100% 本機離線運作的跨平台 PDF 工具箱**（Rust + Tauri v2 + MuPDF WASM）——零網路依賴、零遙測、底層串流真塗黑、確定性多工管線串接，並內建 Headless CLI 命令列模式。
 
+**[觀看 28 秒 PDF 塗黑示範（MP4）](docs/assets/localpdf-redaction-demo.mp4)** · 瀏覽器展示版使用 LocalPDF 編輯器。以 Poppler 驗證匯出檔，示範姓名搜尋為 0 筆，條款編號仍可搜尋。
+
 <p align="center">
   <img src="docs/assets/architecture-pipeline.png" alt="LocalPDF 五大專職引擎架構與確定性管線" width="100%" />
 </p>
