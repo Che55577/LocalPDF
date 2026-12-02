@@ -13,6 +13,8 @@ pub mod platform;
 pub mod pyext;
 
 use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -465,9 +467,46 @@ fn markdown_from_lines(
 /// 一旦下一階段算完、整個 Vec 被替換掉，上一階段的中間檔就自動消失。
 struct Item {
     path: PathBuf,
-    /// 累積的檔名字尾，例如 `_compressed_watermarked`
-    suffix: String,
+    /// 原始檔名加上各階段的字尾，例如 `report_compressed`。
+    stem: String,
+    orig_bytes: u64,
     keep: Option<Ephemeral>,
+}
+
+impl Item {
+    fn from_source(path: PathBuf) -> Self {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let stem = if stem.is_empty() {
+            "output".into()
+        } else {
+            stem.into_owned()
+        };
+        let orig_bytes = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        Self {
+            path,
+            stem,
+            orig_bytes,
+            keep: None,
+        }
+    }
+}
+
+fn append_outputs(next: &mut Vec<Item>, batch: &[&Item], outputs: Outputs) {
+    // 合併沿用第一份輸入的名稱，大小則包含所有合併的來源。
+    let stem = &batch[0].stem;
+    let orig_bytes = batch.iter().map(|item| item.orig_bytes).sum();
+    next.extend(
+        outputs
+            .into_iter()
+            .enumerate()
+            .map(|(index, (eph, suffix))| Item {
+                path: eph.path().to_path_buf(),
+                stem: format!("{stem}{suffix}"),
+                // 分割後只在第一筆計入來源大小。
+                orig_bytes: if index == 0 { orig_bytes } else { 0 },
+                keep: Some(eph),
+            }),
+    );
 }
 
 #[tauri::command]
@@ -507,17 +546,11 @@ async fn run_pipeline(
         );
     }
 
-    let source_name = file_name(&PathBuf::from(&paths[0]), &paths[0]);
-    let orig_bytes: u64 = paths
-        .iter()
-        .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
-        .sum();
-
     CANCEL_REQUESTED.store(false, Ordering::SeqCst);
 
     let mut items: Vec<Item> = paths
         .into_iter()
-        .map(|p| Item { path: PathBuf::from(p), suffix: String::new(), keep: None })
+        .map(|path| Item::from_source(PathBuf::from(path)))
         .collect();
     let steps = ops.len();
     let mut extension = "pdf";
@@ -553,8 +586,6 @@ async fn run_pipeline(
             );
             let batch_paths: Vec<String> =
                 batch.iter().map(|i| i.path.to_string_lossy().to_string()).collect();
-            let carried = batch[0].suffix.clone();
-
             let (op2, gs, office, pyext, qpdf, root) = (
                 op.clone(),
                 gs.clone(),
@@ -581,15 +612,7 @@ async fn run_pipeline(
             .map_err(|e| format!("工作執行緒異常：{e}"))?;
 
             match outcome {
-                Ok(outputs) => {
-                    for (eph, suffix) in outputs {
-                        next.push(Item {
-                            path: eph.path().to_path_buf(),
-                            suffix: format!("{carried}{suffix}"),
-                            keep: Some(eph),
-                        });
-                    }
-                }
+                Ok(outputs) => append_outputs(&mut next, &batch, outputs),
                 // 中途失敗就整批中止：後面的步驟建立在這一步的產出上，硬做下去只會
                 // 產生一堆半成品，讓使用者更難判斷哪裡出錯。
                 Err(error) => {
@@ -605,23 +628,16 @@ async fn run_pipeline(
         items = next;
     }
 
-    let stem = source_name
-        .rsplit_once('.')
-        .map(|(s, _)| s)
-        .unwrap_or(&source_name)
-        .to_string();
-
     let mut results = Vec::with_capacity(items.len());
-    for (nth, item) in items.into_iter().enumerate() {
+    for item in items {
         let Some(eph) = item.keep else { continue };
         let id = file_name(eph.path(), "");
         let out_bytes = std::fs::metadata(eph.path()).map(|m| m.len()).unwrap_or(0);
         state.jobs.lock().unwrap().insert(id.clone(), eph);
         results.push(JobResult {
             id,
-            name: format!("{stem}{}.{extension}", item.suffix),
-            // 多個輸出時只有第一筆掛上來源大小，否則清單加總會膨脹成好幾倍。
-            orig_bytes: if nth == 0 { orig_bytes } else { 0 },
+            name: format!("{}.{extension}", item.stem),
+            orig_bytes: item.orig_bytes,
             out_bytes,
             error: None,
         });
@@ -827,33 +843,116 @@ fn file_name(path: &Path, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-/// 把結果搬到使用者選定的位置，然後讓暫存檔消失。
-#[tauri::command]
-fn save_job(state: State<'_, AppState>, id: String, dest: String) -> Result<(), String> {
-    let eph = state
-        .jobs
-        .lock()
-        .unwrap()
-        .remove(&id)
-        .ok_or("這個項目已經不存在了")?;
-    let src = eph.path().to_path_buf();
-    let dest = PathBuf::from(dest);
-
-    // 同磁碟時 rename 是原子操作，而且不會留下第二份內容。
-    if std::fs::rename(&src, &dest).is_ok() {
-        let _ = eph.release();
-        return Ok(());
+/// 批次儲存用 create_new 保留檔名，其他行程同時匯出也無法覆蓋既有檔案。
+fn save_unique(src: &Path, dest: &Path) -> io::Result<PathBuf> {
+    let stem = dest
+        .file_stem()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "無效的檔名"))?;
+    let mut source = File::open(src)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    // 跨磁碟只能複製，複製完立刻抹除來源。
-    std::fs::copy(&src, &dest).map_err(|e| format!("儲存失敗：{e}"))?;
-    eph.destroy();
-    Ok(())
+
+    for number in 1..=10_000 {
+        let candidate = if number == 1 {
+            dest.to_path_buf()
+        } else {
+            let mut name = stem.to_os_string();
+            name.push(format!(" ({number})"));
+            if let Some(extension) = dest.extension() {
+                name.push(".");
+                name.push(extension);
+            }
+            dest.with_file_name(name)
+        };
+
+        let mut out = match options.open(&candidate) {
+            Ok(file) => file,
+            // Windows 可能對同名資料夾回傳 AccessDenied。
+            Err(e)
+                if e.kind() == io::ErrorKind::AlreadyExists
+                    || candidate.symlink_metadata().is_ok() =>
+            {
+                continue
+            }
+            Err(e) => return Err(e),
+        };
+        let written = io::copy(&mut source, &mut out).and_then(|_| out.sync_all());
+        drop(out);
+        if let Err(e) = written {
+            let _ = fs::remove_file(&candidate);
+            return Err(e);
+        }
+        return Ok(candidate);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "找不到可用的輸出檔名",
+    ))
+}
+
+fn save_pending_job(
+    jobs: &mut HashMap<String, Ephemeral>,
+    id: &str,
+    dest: &Path,
+    unique: bool,
+) -> Result<PathBuf, String> {
+    let src = jobs.get(id).ok_or("這個項目已經不存在了")?.path();
+
+    // 個別儲存由系統對話框確認覆蓋。同磁碟可直接搬移。
+    if !unique && fs::rename(src, dest).is_ok() {
+        let _ = jobs.remove(id).unwrap().release();
+        return Ok(dest.to_path_buf());
+    }
+
+    let saved = if unique {
+        save_unique(src, dest).map_err(|e| format!("儲存失敗：{e}"))?
+    } else {
+        // 跨磁碟時，先將完整內容寫到同一資料夾，才取代使用者選取的檔案。
+        let folder = dest
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let staging =
+            Ephemeral::new_in_existing_dir(folder).map_err(|e| format!("儲存失敗：{e}"))?;
+        fs::copy(src, staging.path())
+            .and_then(|_| fs::rename(staging.path(), dest))
+            .map_err(|e| format!("儲存失敗：{e}"))?;
+        let _ = staging.release();
+        dest.to_path_buf()
+    };
+
+    // 只有輸出完成才移除暫存結果，失敗時可以換一個位置重試。
+    jobs.remove(id);
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn save_job(
+    app: AppHandle,
+    id: String,
+    dest: String,
+    unique: Option<bool>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut jobs = state.jobs.lock().unwrap();
+        save_pending_job(&mut jobs, &id, Path::new(&dest), unique.unwrap_or(false))
+            .map(|saved| saved.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("儲存工作執行緒異常：{e}"))?
 }
 
 /// 清空所有未儲存的結果。UI 的「全部清除」與關閉視窗時都會呼叫。
 #[tauri::command]
 fn discard_all(state: State<'_, AppState>) {
-    state.jobs.lock().unwrap().clear();
+    let mut jobs = state.jobs.lock().unwrap();
+    jobs.clear();
     ephemeral::sweep(&state.eph_root);
 }
 
@@ -883,6 +982,118 @@ mod tests {
         ));
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    fn pending_file(root: &Path, content: &[u8]) -> Ephemeral {
+        let file = Ephemeral::new(root).unwrap();
+        fs::write(file.path(), content).unwrap();
+        file
+    }
+
+    #[test]
+    fn output_names_and_sizes_follow_their_sources_through_pipeline_stages() {
+        let root = eph_root();
+        let a = root.join("A.pdf");
+        let b = root.join("B.contract.pdf");
+        fs::write(&a, b"first").unwrap();
+        fs::write(&b, b"second").unwrap();
+        let a = Item::from_source(a);
+        let b = Item::from_source(b);
+
+        let mut rotated = Vec::new();
+        append_outputs(
+            &mut rotated,
+            &[&a],
+            vec![(pending_file(&root, b"rotated A"), "_rotated".into())],
+        );
+        append_outputs(
+            &mut rotated,
+            &[&b],
+            vec![(pending_file(&root, b"rotated B"), "_rotated".into())],
+        );
+        assert_eq!(
+            (&rotated[0].stem[..], rotated[0].orig_bytes),
+            ("A_rotated", 5)
+        );
+        assert_eq!(
+            (&rotated[1].stem[..], rotated[1].orig_bytes),
+            ("B.contract_rotated", 6)
+        );
+
+        let mut merged = Vec::new();
+        append_outputs(
+            &mut merged,
+            &[&rotated[0], &rotated[1]],
+            vec![(pending_file(&root, b"merged"), "_merged".into())],
+        );
+        assert_eq!(
+            (&merged[0].stem[..], merged[0].orig_bytes),
+            ("A_rotated_merged", 11)
+        );
+
+        let mut split = Vec::new();
+        append_outputs(
+            &mut split,
+            &[&merged[0]],
+            vec![
+                (pending_file(&root, b"first page"), "_p1".into()),
+                (pending_file(&root, b"second page"), "_p2".into()),
+            ],
+        );
+        assert_eq!(
+            (&split[0].stem[..], split[0].orig_bytes),
+            ("A_rotated_merged_p1", 11)
+        );
+        assert_eq!(
+            (&split[1].stem[..], split[1].orig_bytes),
+            ("A_rotated_merged_p2", 0)
+        );
+
+        drop((rotated, merged, split));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn batch_save_uses_distinct_filenames_and_preserves_the_existing_file() {
+        let root = eph_root();
+        let desired = root.join("contract.pdf");
+        fs::write(&desired, b"existing").unwrap();
+        let mut jobs = HashMap::from([
+            ("a".into(), pending_file(&root, b"first")),
+            ("b".into(), pending_file(&root, b"second")),
+        ]);
+
+        let first = save_pending_job(&mut jobs, "a", &desired, true).unwrap();
+        let second = save_pending_job(&mut jobs, "b", &desired, true).unwrap();
+        assert_eq!(first, root.join("contract (2).pdf"));
+        assert_eq!(second, root.join("contract (3).pdf"));
+        assert_eq!(fs::read(desired).unwrap(), b"existing");
+        assert_eq!(fs::read(first).unwrap(), b"first");
+        assert_eq!(fs::read(second).unwrap(), b"second");
+        assert!(jobs.is_empty());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_save_keeps_the_payload_for_retry() {
+        let root = eph_root();
+        for unique in [false, true] {
+            let file = pending_file(&root, b"pending");
+            let temp_path = file.path().to_path_buf();
+            let mut jobs = HashMap::from([("pending".into(), file)]);
+            let invalid_dest = root.join("missing").join("contract.pdf");
+
+            assert!(save_pending_job(&mut jobs, "pending", &invalid_dest, unique).is_err());
+            assert!(jobs.contains_key("pending"));
+            assert_eq!(fs::read(&temp_path).unwrap(), b"pending");
+            let saved =
+                save_pending_job(&mut jobs, "pending", &root.join("contract.pdf"), unique).unwrap();
+            assert_eq!(fs::read(saved).unwrap(), b"pending");
+            assert!(!temp_path.exists());
+            assert!(jobs.is_empty());
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn run(op: &Operation, src: &Path, root: &Path) -> Result<Outputs, String> {

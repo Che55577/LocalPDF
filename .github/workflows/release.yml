@@ -5,28 +5,34 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/smoke-linux-bundles.sh"
+      - "src-tauri/tauri*.conf.json"
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
+
+concurrency:
+  group: localpdf-release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
 
 jobs:
-  publish-tauri:
+  verify:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yml
+
+  build-bundles:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: windows-latest
-            args: ""
-          - platform: macos-latest
-            args: ""
-          - platform: ubuntu-latest
-            args: ""
+        # Test the compatibility fix on PRs without releasing or building the other platforms twice.
+        platform: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-22.04"]' || '["windows-latest", "macos-latest", "ubuntu-22.04"]') }}
     runs-on: ${{ matrix.platform }}
 
     steps:
@@ -38,11 +44,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
             ghostscript \
             qpdf \
+            poppler-utils \
             zip
 
       - uses: actions/setup-node@v4
@@ -93,72 +100,120 @@ jobs:
         shell: bash
         run: python scripts/pin-pyext.py
 
-      - name: 打包 Tauri 安裝檔並發佈至 GitHub Release
+      - name: 打包 Tauri 安裝檔
         uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: v__VERSION__
-          releaseName: "LocalPDF v__VERSION__"
-          releaseBody: |
-            ### 📥 Download Guide / 下載指南
-            - **Windows (x64)**: Download `LocalPDF_*_x64-setup.exe`
-            - **macOS (Apple Silicon)**: Download `LocalPDF_*_aarch64.dmg` (if Gatekeeper blocks first launch, run `xattr -cr /Applications/LocalPDF.app`)
-            - **Linux (x64)**: Download `LocalPDF_*_amd64.deb` or `.AppImage`
-            - **Optional PDF-to-Word Pack (`pyext`)**: Download `localpdf-pyext-*.zip` for your OS, then click **"Import Extension (.zip)"** (`匯入擴充包 (.zip)`) inside LocalPDF.
-            - **Supply-Chain Verification**: Checksums are in `SHA256SUMS.txt` with GitHub Sigstore provenance (`gh attestation verify <file> --repo Che55577/LocalPDF`).
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
 
-      - name: 附加擴充包至 GitHub Release（Windows）
-        if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${env:GITHUB_REF_NAME}" "localpdf-pyext-Windows-${{ runner.arch }}.zip" --clobber --repo "${env:GITHUB_REPOSITORY}"
-
-      - name: 附加擴充包至 GitHub Release（macOS / Linux）
-        if: startsWith(github.ref, 'refs/tags/v') && runner.os != 'Windows'
+      - name: 收集平台安裝檔與擴充包
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${GITHUB_REF_NAME}" "localpdf-pyext-${{ runner.os }}-${{ runner.arch }}.zip" --clobber --repo "${GITHUB_REPOSITORY}"
+          bundle=src-tauri/target/release/bundle
+          mkdir release-assets
+          case "$RUNNER_OS" in
+            Linux)
+              cp "$bundle"/deb/*.deb release-assets/
+              cp "$bundle"/appimage/*.AppImage release-assets/
+              ;;
+            Windows)
+              cp "$bundle"/nsis/*-setup.exe release-assets/
+              ;;
+            macOS)
+              cp "$bundle"/dmg/*.dmg release-assets/
+              case "$RUNNER_ARCH" in
+                ARM64) arch=aarch64 ;;
+                X64) arch=x64 ;;
+                *) exit 1 ;;
+              esac
+              cp "$bundle"/macos/LocalPDF.app.tar.gz "release-assets/LocalPDF_${arch}.app.tar.gz"
+              ;;
+            *) exit 1 ;;
+          esac
+          cp "localpdf-pyext-${RUNNER_OS}-${RUNNER_ARCH}.zip" release-assets/
 
-      - name: 上傳擴充包 Artifact
+      - name: 在 Ubuntu 22.04 測試 Linux 打包產物
+        if: runner.os == 'Linux'
+        run: bash scripts/smoke-linux-bundles.sh release-assets
+
+      - name: 在 Debian 13 測試相同的 Linux 打包產物
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --volume "$PWD:/project:ro" --workdir /project debian:13-slim bash -euc '
+            apt-get update -q
+            apt-get install -y --no-install-recommends ghostscript poppler-utils libwebkit2gtk-4.1-0 libgtk-3-0t64
+            bash scripts/smoke-linux-bundles.sh release-assets
+          '
+
+      - name: 上傳已驗證的發佈產物
         uses: actions/upload-artifact@v4
         with:
-          name: localpdf-pyext-${{ runner.os }}-${{ runner.arch }}
-          path: localpdf-pyext-*.zip
+          name: release-assets-${{ runner.os }}-${{ runner.arch }}
+          path: release-assets/*
+          if-no-files-found: error
 
-  finalize-release:
-    needs: publish-tauri
-    if: always() && startsWith(github.ref, 'refs/tags/v') && !cancelled()
-    runs-on: ubuntu-latest
+  publish-release:
+    needs: [verify, build-bundles]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - name: 下載所有 Release 產物並產生 SHA256SUMS.txt
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p dist-assets
-          gh release download "${GITHUB_REF_NAME}" -D dist-assets --repo "${GITHUB_REPOSITORY}"
-          cd dist-assets
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+      - uses: actions/checkout@v4
 
-      - name: 產生 GitHub Sigstore 建置來源證明 (Build Provenance Attestation)
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-assets-*
+          path: dist-assets
+          merge-multiple: true
+
+      - name: 確認標籤及三平台安裝檔
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Release tag $GITHUB_REF_NAME does not match app version v$version" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          cd dist-assets
+          patterns=(
+            "*-setup.exe" "*.dmg" "*.app.tar.gz" "*.deb" "*.AppImage"
+            "localpdf-pyext-Windows-*.zip" "localpdf-pyext-macOS-*.zip" "localpdf-pyext-Linux-*.zip"
+          )
+          for pattern in "${patterns[@]}"; do
+            matches=( $pattern )
+            if (( ${#matches[@]} != 1 )); then
+              echo "Expected exactly one asset matching $pattern" >&2
+              exit 1
+            fi
+          done
+          sha256sum -- * > SHA256SUMS.txt
+
+      - name: 產生 GitHub Sigstore 建置來源證明
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: "dist-assets/*"
+          subject-path: dist-assets/*
 
-      - name: 上傳 SHA256SUMS.txt 至 GitHub Release
+      - name: 上傳完整產物並正式發佈
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${GITHUB_REF_NAME}" dist-assets/SHA256SUMS.txt --clobber --repo "${GITHUB_REPOSITORY}"
+          tag="$GITHUB_REF_NAME"
+          cat > release-notes.md <<'NOTES'
+          ### 📥 Download Guide / 下載指南
+          - **Windows (x64)**: Download `LocalPDF_*_x64-setup.exe`.
+          - **macOS (Apple Silicon)**: Download `LocalPDF_*_aarch64.dmg`.
+          - **Linux (x64)**: Download `LocalPDF_*_amd64.deb` or `.AppImage`. Both bundles are tested on Ubuntu 22.04 and Debian 13.
+          - **Optional PDF-to-Word Pack (`pyext`)**: Download your OS's `localpdf-pyext-*.zip` from this release and select **Import Extension (.zip)** (`匯入擴充包 (.zip)`) in LocalPDF.
+          - **Supply-Chain Verification**: Verify `SHA256SUMS.txt` or run `gh attestation verify <file> --repo Che55577/LocalPDF`.
+          NOTES
+          if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != "true" ]]; then
+              echo "Release $tag is already public" >&2
+              exit 1
+            fi
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "LocalPDF $tag" --notes-file release-notes.md
+          fi
+          gh release upload "$tag" dist-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --draft=false --repo "$GITHUB_REPOSITORY"

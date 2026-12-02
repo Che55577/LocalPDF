@@ -281,8 +281,8 @@
           <span id="edPage" class="meta">1 / 1</span>
           <button id="edNext" type="button" class="ghost tiny">▶</button>
           <span class="sep"></span>
-          <label class="inline"><span>字級</span><input id="edSize" type="number" min="6" max="120" value="16" /></label>
-          <label class="inline"><span>顏色</span><input id="edColor" type="color" value="#cc0000" /></label>
+          <label class="inline"><span id="edFontSizeLabel">字級</span><input id="edSize" type="number" min="6" max="120" value="16" /></label>
+          <label class="inline"><span id="edColorLabel">顏色</span><input id="edColor" type="color" value="#cc0000" /></label>
           <span class="sep"></span>
           <button id="edZoomOut" type="button" class="ghost tiny">−</button>
           <span id="edZoom" class="meta">150%</span>
@@ -304,13 +304,8 @@
           <span id="edHint" class="hint"></span>
         </div>
 
-        <p class="hint">
-          <strong>文字與手繪是疊加式註記</strong>，改不了文件裡既有的文字——PDF 沒有段落的概念，
-          原有文字的位置在產生檔案時就已經固定。存檔採增量寫入，原始內容一個位元組都不動。
-          <br />
-          <strong>要遮蔽敏感資料請用「塗黑」，不要用手繪或圖章畫黑框。</strong>
-          畫上去的東西只是蓋在上面，底下的文字仍然完整留在檔案裡，用文字抽取工具一撈就出來；
-          塗黑會從內容串流真的刪除，並在存檔時完整重寫整份檔案。
+        <p id="edHelp" class="hint">
+          文字和手繪是疊加註記。要從匯出的 PDF 移除框選區域中的內容，請使用塗黑。
         </p>
       </section>
 

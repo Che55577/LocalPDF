@@ -14,6 +14,17 @@ function resetBodyFromIndexHtml() {
 const invokeMock = vi.fn();
 const openMock = vi.fn();
 const saveMock = vi.fn();
+const openEditorMock = vi.fn((_bytes: Uint8Array) => Promise.resolve({
+  pageCount: 1,
+  scale: 1.5,
+  dirty: false,
+  renderTo: vi.fn(() => Promise.resolve({ index: 0, total: 1 })),
+  destroy: vi.fn(),
+}));
+
+vi.mock("../editor", () => ({
+  Editor: { open: (bytes: Uint8Array) => openEditorMock(bytes) },
+}));
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
@@ -140,6 +151,66 @@ describe("LocalPDF Frontend & UI Integration Tests", () => {
     expect(invokeMock).toHaveBeenCalledWith("inspect", { paths: ["/tmp/sample.pdf"] });
   });
 
+  it("finds the Redact PDF action with English and Chinese search terms in either language", () => {
+    const filter = document.querySelector<HTMLInputElement>("#toolFilter")!;
+    const langToggle = document.querySelector<HTMLButtonElement>("#langToggle")!;
+    const findRedact = () => document.querySelector<HTMLElement>('[data-tool="redact"]')!;
+
+    for (const term of ["塗黑", "遮蔽", "Redact PDF", "redaction"]) {
+      filter.value = term;
+      filter.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(findRedact().hidden).toBe(false);
+      expect(findRedact().querySelector("strong")?.textContent).toBe("塗黑敏感資料");
+
+      langToggle.click();
+      expect(findRedact().hidden).toBe(false);
+      expect(findRedact().querySelector("strong")?.textContent).toBe("Redact PDF");
+      langToggle.click();
+    }
+  });
+
+  it("opens the chosen PDF directly in Redact mode and localizes the open editor", async () => {
+    const button = (id: string) => document.querySelector<HTMLButtonElement>(`#${id}`)!;
+    const tool = (id: string) => document.querySelector<HTMLInputElement>(`[data-tool="${id}"] input`)!;
+    const redactionMode = button("edModeRedact");
+    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer;
+    const path = "/tmp/contract.pdf";
+    const invokeDefault = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "read_file_bytes" ? Promise.resolve(bytes) : invokeDefault(cmd, args),
+    );
+
+    openMock.mockResolvedValueOnce([path, "/tmp/next.pdf"]);
+    button("browse").click();
+    await vi.waitFor(() => expect(document.querySelectorAll("#files li")).toHaveLength(2));
+    tool("compress").click();
+    tool("redact").click();
+    expect(tool("compress").checked).toBe(false);
+    expect(button("run").textContent).toBe("開啟塗黑工具");
+    button("run").click();
+
+    await vi.waitFor(() => expect(document.querySelector("#status")?.textContent).toContain("已開啟 contract.pdf"));
+    expect(invokeMock).toHaveBeenCalledWith("read_file_bytes", { path });
+    expect(openEditorMock).toHaveBeenCalledWith(new Uint8Array(bytes));
+    expect(redactionMode.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector<HTMLElement>("#editor")?.hidden).toBe(false);
+    expect(document.querySelector("#files")?.textContent).toContain("next.pdf");
+    expect(button("run").disabled).toBe(true);
+
+    button("langToggle").click();
+    expect(redactionMode.textContent).toBe("Redact");
+    expect(redactionMode.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector("#edMode")?.textContent).toContain("Drag a rectangle");
+    expect(button("edSave").textContent).toBe("Finish and save…");
+
+    button("edClose").click();
+    tool("annotate").click();
+    expect(tool("redact").checked).toBe(false);
+    button("run").click();
+    await vi.waitFor(() => expect(document.querySelector("#status")?.textContent).toContain("Opened next.pdf"));
+    expect(button("edModeText").getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("enforces mutual exclusion rules across incompatible pipeline tools", () => {
     const checkTool = (id: string) => {
       const input = document.querySelector<HTMLInputElement>(`.toolcard[data-tool="${id}"] input`)!;
@@ -250,5 +321,55 @@ describe("LocalPDF Frontend & UI Integration Tests", () => {
     langBtn.click();
     expect(freshI18n.getLang()).toBe("zh-TW");
     expect(localStorage.getItem(LANG_STORAGE_KEY)).toBe("zh-TW");
+  });
+
+  it("keeps only failed batch exports available for retry and reports renamed files", async () => {
+    const realMock = invokeMock.getMockImplementation()!;
+    let canSaveSecond = false;
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "run_pipeline") {
+        return Promise.resolve(["a", "b"].map((id) => ({
+          id, name: "contract_rotated.pdf", orig_bytes: 2000, out_bytes: 1200, error: null,
+        })));
+      }
+      if (cmd === "save_job") {
+        if (args?.id === "a") return Promise.resolve("/export/contract_rotated (2).pdf");
+        if (!canSaveSecond) return Promise.reject("Target disk disconnected");
+        return Promise.resolve(args?.dest);
+      }
+      return realMock(cmd, args);
+    });
+    const status = document.getElementById("status")!;
+    const saveAll = document.getElementById("saveAll") as HTMLButtonElement;
+    const toggle = document.querySelector<HTMLInputElement>('.toolcard[data-tool="rotate"] input')!;
+    const browse = document.getElementById("browse") as HTMLButtonElement;
+    const run = document.getElementById("run") as HTMLButtonElement;
+    const results = () => document.querySelectorAll("#list li");
+
+    openMock.mockResolvedValueOnce(["/tmp/first/contract.pdf", "/tmp/second/contract.pdf"]);
+    browse.click();
+    toggle.click();
+    await vi.waitFor(() => expect(run.disabled).toBe(false));
+    run.click();
+    await vi.waitFor(() => expect(results()).toHaveLength(2));
+
+    openMock.mockResolvedValueOnce("/export");
+    saveAll.click();
+    await vi.waitFor(() => expect(results()).toHaveLength(1));
+    expect(invokeMock).toHaveBeenCalledWith("save_job", {
+      id: "a", dest: "/export/contract_rotated.pdf", unique: true,
+    });
+    expect(status.textContent).toContain("1 個檔案因同名已自動編號");
+    expect(status.textContent).toContain("1 個檔案尚未儲存，可以重試");
+    expect(status.textContent).toContain("Target disk disconnected");
+
+    canSaveSecond = true;
+    openMock.mockResolvedValueOnce("/other");
+    saveAll.click();
+    await vi.waitFor(() => expect(results()).toHaveLength(0));
+    expect(invokeMock).toHaveBeenCalledWith("save_job", {
+      id: "b", dest: "/other/contract_rotated.pdf", unique: true,
+    });
+    expect(status.textContent).toBe("已儲存 1 個檔案。");
   });
 });
