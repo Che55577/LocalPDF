@@ -75,7 +75,7 @@ q {ma} {mb} {mc} {md} {me} {mf} cm ... Q
 
 ### 2. 增量儲存（Incremental Save）vs. 塗黑完整重寫（Full Rewrite）
 - **一般文字與手繪註記**：採增量寫入，將新註記附加於檔尾，不改動原始位元組。
-- **真塗黑（Redaction）**：一旦頁面含有 `Redact` 標記，存檔時會先呼叫 `doc.applyRedactions()` 從內容串流中物理刪除框選範圍內的文字、向量與影像像素，並**強制走完整重寫（Full Save）**，同時在前端驗證輸出位元組絕非原始檔案的前綴延伸，徹底清除歷史物件。
+- **真塗黑（Redaction）**：一旦頁面含有 `Redact` 標記，存檔時會先呼叫 `doc.applyRedactions()` 從內容串流中物理刪除框選範圍內的文字、向量與影像像素，並**強制走完整重寫（Full Save）**，並啟用未引用物件回收（`garbage=deduplicate`）。遮蔽頁面內容不等於清除附件、中繼資料或其他位置的重複資料，仍需獨立驗證輸出。
 
 ---
 
