@@ -1381,7 +1381,11 @@ mod tests {
         let data = std::fs::read(&src).unwrap();
         let broken = root.join("broken.pdf");
         std::fs::write(&broken, &data[..data.len() * 95 / 100]).unwrap();
-        assert!(pages::count(&broken).is_err(), "前提：這份檔案應該是讀不開的");
+        // lopdf 0.47 can reconstruct a missing xref/trailer in lenient mode.
+        // A strict read, rather than the application's lenient page count, proves damage.
+        let strict = lopdf::LoadOptions { strict: true, ..Default::default() };
+        assert!(lopdf::Document::load_with_options(&broken, strict).is_err(),
+            "fixture must fail strict parsing");
 
         let out = run(&Operation::Repair, &broken, &root).unwrap();
         let recovered = pages::count(out[0].0.path()).unwrap();
