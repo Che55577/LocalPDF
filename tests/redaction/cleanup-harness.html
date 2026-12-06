@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>LocalPDF explicit cleanup WASM harness</title>
+<script type="module">
+import { sanitizePdf } from '/src/sanitize.ts';
+window.cleanupHarness = {
+  async run(bytes, options) {
+    const result = await sanitizePdf(Uint8Array.from(bytes), options);
+    return {bytes:Array.from(result.bytes), removed:result.removed};
+  }
+};
+</script></html>

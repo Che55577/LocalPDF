@@ -1,0 +1,80 @@
+name: Redaction pixels and explicit cleanup (real WASM)
+on:
+  push:
+    branches: ['test/redaction-sanitize-v030']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: WASM ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify original suite and pin
+        run: |
+          set -eu
+          test "$(git rev-parse v0.3.0^{commit})" = 46f029e1eb26a30b74b3a9aa250a7834bbdb95b4
+          test "$(git hash-object tests/redaction/run.py)" = 6c60b338f6b88f7a6929f427b6e2bfd56b1df653
+          git diff --exit-code v0.3.0 -- package.json package-lock.json src/mupdf.ts scripts/sync-mupdf.mjs
+          if [ "${{ matrix.variant }}" = baseline ]; then
+            git restore --source=v0.3.0 --worktree src/editor.ts
+          fi
+          git diff v0.3.0 -- src/editor.ts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - name: Typecheck candidate production modules
+        if: matrix.variant == 'candidate'
+        run: npx tsc --noEmit
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
+          python -m pip install -r tests/redaction/requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Execute original strict 18 assertions and retain actual exit code
+        run: |
+          set +e
+          python tests/redaction/run.py --mode wasm --repo . --out "$RUNNER_TEMP/original-${{ matrix.variant }}"
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > "$RUNNER_TEMP/original-${{ matrix.variant }}/exit-code.txt"
+          exit "$rc"
+      - name: Execute independent explicit cleanup and shared-image assertions
+        if: ${{ always() && !cancelled() && matrix.variant == 'candidate' }}
+        run: |
+          test -f "$RUNNER_TEMP/original-candidate/report.json"
+          python tests/redaction/run_cleanup.py --repo . --out "$RUNNER_TEMP/extended-candidate"
+      - name: Log original and extended results
+        if: always()
+        run: |
+          for report in "$RUNNER_TEMP/original-${{ matrix.variant }}/report.json" "$RUNNER_TEMP/extended-candidate/report.json"; do
+            if test -f "$report"; then
+              python -c 'import json,sys; r=json.load(open(sys.argv[1])); print(sys.argv[1]); print(json.dumps({k:r.get(k) for k in ("summary","provenance","blocker","wasm_responses","removed")},indent=2)); [print(x["id"],x["status"],x["detail"]) for x in r["results"]]' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: original-${{ matrix.variant }}
+          path: ${{ runner.temp }}/original-${{ matrix.variant }}
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && matrix.variant == 'candidate' }}
+        with:
+          name: extended-candidate
+          path: ${{ runner.temp }}/extended-candidate
+          if-no-files-found: warn

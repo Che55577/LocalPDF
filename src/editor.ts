@@ -51,8 +51,8 @@ const CJK_FONT = "Song";
  * 對應 MuPDF 的 REDACT_* 常數。
  */
 const REDACT = {
-  /** 影像：把覆蓋到的像素移除 */
-  IMAGE_REMOVE: 1,
+  /** 影像：移除被選取的像素，而非整張相交影像。相同圖片在其他位置的副本不會自動遮蔽。 */
+  IMAGE_PIXELS: 2,
   /** 線條圖形：只要被碰到就移除 */
   LINE_ART_REMOVE_IF_TOUCHED: 2,
   /** 文字：真的從內容串流移除 */
@@ -71,6 +71,8 @@ export class Editor {
   #dirty = false;
   /** 已標記但尚未套用的塗黑區域數量。大於 0 時存檔必須完整重寫。 */
   #redactions = 0;
+  /** 一旦開始套用遮蔽，失敗重試也必須完整重寫。 */
+  #requiresFullRewrite = false;
 
   private constructor(mupdf: MuPdf, doc: any) {
     this.#mupdf = mupdf;
@@ -239,21 +241,20 @@ export class Editor {
    * 不可以自己呼叫 saveToBuffer("incremental")。
    */
   save(): Uint8Array {
-    let mode = "incremental";
     if (this.#redactions > 0) {
+      this.#requiresFullRewrite = true;
       for (let i = 0; i < this.pageCount; i++) {
         const page = this.#doc.loadPage(i);
         page.applyRedactions(
           true, // 在被塗掉的位置畫上黑色方塊，讓人看得出這裡被處理過
-          REDACT.IMAGE_REMOVE,
+          REDACT.IMAGE_PIXELS,
           REDACT.LINE_ART_REMOVE_IF_TOUCHED,
           REDACT.TEXT_REMOVE,
         );
       }
       this.#redactions = 0;
-      // 完整重寫，原始位元組不會留下
-      mode = "compress,garbage=deduplicate";
     }
+    const mode = this.#requiresFullRewrite ? "compress,garbage=deduplicate" : "incremental";
     const bytes = this.#doc.saveToBuffer(mode).asUint8Array() as Uint8Array;
     this.#dirty = false;
     return bytes;
