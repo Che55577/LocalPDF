@@ -40,3 +40,18 @@ Baseline 13 PASS / 5 FAIL; rewrite candidate 14 PASS / 4 FAIL; Rust retry PASS.
 The new experiment must retain both original and extended artifacts. Tests use
 real Chromium, the original loader, mupdf@1.28.0, Poppler and PyMuPDF. Synthetic
 fixtures only. No merge intended.
+
+## First WASM execution and follow-up (2026-12-06)
+
+[Run 47646416833](https://github.com/Che55577/LocalPDF/actions/runs/47646416833)
+reproduced baseline 13 PASS / 5 FAIL; pixel + rewrite candidate 15 PASS / 3 FAIL.
+P01 and P02 passed. The independent suite had 12 PASS / 2 FAIL (S03 and S08).
+Inspection of artifact 15986710234 found that both.pdf and retry-clean.pdf still
+contained the original Info title META_SECRET_8D14, while both XMP markers were
+absent; metadata-only.pdf did not contain any of the three metadata markers.
+This is not a waived assertion or a UI defect. The follow-up performs separate
+private full-rewrite stages for attachments and metadata, reacquires the trailer
+after page mutations, and validates selected standard references in a reopened
+export before returning any bytes. The original strict suite and extended
+assertions remain unchanged. The intermediate bytes are never exported. This
+costs an extra full rewrite and may increase RAM use; there is no RAM guarantee.
