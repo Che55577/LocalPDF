@@ -1,0 +1,121 @@
+name: Redaction regression (real WASM)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tests/redaction/**'
+      - 'src/editor.ts'
+      - 'src/mupdf.ts'
+      - '.github/workflows/redaction-regression.yml'
+  push:
+    branches: ['test/redaction-wasm-v030']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-wasm:
+    name: WASM ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact v0.3.0 production source
+        run: |
+          set -euo pipefail
+          BASE=46f029e1eb26a30b74b3a9aa250a7834bbdb95b4
+          test "$(git rev-parse v0.3.0^{commit})" = "$BASE"
+          git diff --exit-code "$BASE" -- src src-tauri package.json package-lock.json scripts/sync-mupdf.mjs vite.config.ts tsconfig.json
+          git rev-parse HEAD
+      - name: Apply candidate rewrite latch only
+        if: matrix.variant == 'candidate'
+        run: |
+          git apply --check tests/redaction/patches/0001-keep-full-rewrite-after-redaction.patch
+          git apply tests/redaction/patches/0001-keep-full-rewrite-after-redaction.patch
+          git diff -- src/editor.ts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
+          python -m pip install -r tests/redaction/requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Run actual production Editor in Chromium
+        run: python tests/redaction/run.py --mode wasm --repo . --out "$RUNNER_TEMP/redaction-${{ matrix.variant }}"
+      - name: Record result summary
+        if: always()
+        run: |
+          report="$RUNNER_TEMP/redaction-${{ matrix.variant }}/report.json"
+          if test -f "$report"; then
+            python -c 'import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps({k:r.get(k) for k in ("summary","provenance","blocker","wasm_responses")}, indent=2)); [print(x["id"], x["status"], x["detail"]) for x in r["results"]]' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'NOT_RUN: no report generated; see setup logs.' | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: localpdf-redaction-${{ matrix.variant }}
+          path: ${{ runner.temp }}/redaction-${{ matrix.variant }}
+          if-no-files-found: warn
+  backend-retry:
+    name: Rust retry with real candidate WASM PDF
+    needs: real-wasm
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: localpdf-redaction-candidate
+          path: ${{ runner.temp }}/candidate
+      - name: Require verified candidate fixture before running backend test
+        run: |
+          python -c 'import json,sys; r=json.load(open(sys.argv[1])); m={x["id"]:x["status"] for x in r["results"]}; assert all(m.get(k)=="PASS" for k in ("T01","T02","T03","T18")), "Candidate real WASM fixture not verified"' "$RUNNER_TEMP/candidate/report.json"
+          test -f "$RUNNER_TEMP/candidate/outputs/latin.pdf"
+      - name: Apply backend test patch
+        run: |
+          git apply --check tests/redaction/patches/0002-real-pdf-backend-retry-test.patch
+          git apply tests/redaction/patches/0002-real-pdf-backend-retry-test.patch
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf ghostscript qpdf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run fetch:vendor
+      - name: Run actual backend retry with verified WASM PDF
+        env:
+          LOCALPDF_REDACTED_FIXTURE: ${{ runner.temp }}/candidate/outputs/latin.pdf
+        run: |
+          set -o pipefail
+          cargo test --manifest-path src-tauri/Cargo.toml tests::redacted_pdf_payload_survives_failed_save -- --ignored --exact --nocapture | tee "$RUNNER_TEMP/backend-retry.log"
+          grep -F 'test tests::redacted_pdf_payload_survives_failed_save ... ok' "$RUNNER_TEMP/backend-retry.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: localpdf-backend-retry-log
+          path: ${{ runner.temp }}/backend-retry.log
+          if-no-files-found: warn
