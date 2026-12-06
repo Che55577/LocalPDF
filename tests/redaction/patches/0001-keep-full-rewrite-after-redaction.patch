@@ -1,0 +1,38 @@
+diff --git a/src/editor.ts b/src/editor.ts
+--- a/src/editor.ts
++++ b/src/editor.ts
+@@ -70,6 +70,9 @@ export class Editor {
+   #dirty = false;
+   /** 已標記但尚未套用的塗黑區域數量。大於 0 時存檔必須完整重寫。 */
+   #redactions = 0;
++  /** Once redaction starts, never return to incremental writes for this document.
++   * Keep this latched even if saving or transferring the output fails. */
++  #requiresFullRewrite = false;
+ 
+   private constructor(mupdf: MuPdf, doc: any) {
+     this.#mupdf = mupdf;
+@@ -239,8 +242,10 @@ export class Editor {
+    * 不可以自己呼叫 saveToBuffer("incremental")。
+    */
+   save(): Uint8Array {
+-    let mode = "incremental";
+     if (this.#redactions > 0) {
++      // Set before applying: even a partial failure must not allow an
++      // incremental save of a document whose sensitive objects were modified.
++      this.#requiresFullRewrite = true;
+       for (let i = 0; i < this.pageCount; i++) {
+         const page = this.#doc.loadPage(i);
+         page.applyRedactions(
+@@ -251,9 +256,10 @@ export class Editor {
+         );
+       }
+       this.#redactions = 0;
+-      // 完整重寫，原始位元組不會留下
+-      mode = "compress,garbage=deduplicate";
+     }
++    const mode = this.#requiresFullRewrite
++      ? "compress,garbage=deduplicate"
++      : "incremental";
+     const bytes = this.#doc.saveToBuffer(mode).asUint8Array() as Uint8Array;
+     this.#dirty = false;
+     return bytes;

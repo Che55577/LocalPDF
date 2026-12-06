@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>LocalPDF real WASM redaction harness</title>
+<canvas id="pdf"></canvas>
+<script type="module">
+import { Editor } from '/src/editor.ts';
+let editor;
+const canvas = document.getElementById('pdf');
+window.redactionHarness = {
+  async open(bytes, scale = 1.5) {
+    editor?.destroy();
+    editor = await Editor.open(Uint8Array.from(bytes));
+    editor.setScale(scale);
+    await editor.renderTo(canvas, 0);
+  },
+  async mark(page, rect) {
+    await editor.renderTo(canvas, page);
+    const s = editor.scale;
+    editor.markRedaction({x:rect[0]*s,y:rect[1]*s}, {x:rect[2]*s,y:rect[3]*s});
+  },
+  async ink(page, rect) {
+    await editor.renderTo(canvas, page);
+    const s = editor.scale;
+    editor.addInk([[{x:rect[0]*s,y:rect[1]*s},{x:rect[2]*s,y:rect[3]*s}]], {width:25,color:[0,0,0]});
+  },
+  save() { return Array.from(editor.save()); },
+  count() { return editor.redactionCount; },
+  close() { editor?.destroy(); editor=undefined; }
+};
+</script></html>

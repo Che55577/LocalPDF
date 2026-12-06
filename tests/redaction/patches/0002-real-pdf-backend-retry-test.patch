@@ -1,0 +1,35 @@
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -1095,6 +1095,31 @@
+         }
+         fs::remove_dir_all(root).unwrap();
+     }
+ 
++    #[test]
++    #[ignore = "requires a real WASM export; set LOCALPDF_REDACTED_FIXTURE"]
++    fn redacted_pdf_payload_survives_failed_save() {
++        let fixture = std::env::var_os("LOCALPDF_REDACTED_FIXTURE")
++            .expect("set LOCALPDF_REDACTED_FIXTURE to a verified WASM output PDF");
++        let payload = fs::read(PathBuf::from(fixture)).unwrap();
++        assert!(payload.starts_with(b"%PDF-"));
++        let root = eph_root();
++        for unique in [false, true] {
++            let file = pending_file(&root, &payload);
++            let temp_path = file.path().to_path_buf();
++            let mut jobs = HashMap::from([("redacted".into(), file)]);
++            let missing = root.join("missing").join("redacted.pdf");
++            assert!(save_pending_job(&mut jobs, "redacted", &missing, unique).is_err());
++            assert!(jobs.contains_key("redacted"));
++            assert_eq!(fs::read(&temp_path).unwrap(), payload);
++            let dest = root.join(if unique { "unique-redacted.pdf" } else { "redacted.pdf" });
++            let saved = save_pending_job(&mut jobs, "redacted", &dest, unique).unwrap();
++            assert_eq!(fs::read(saved).unwrap(), payload);
++            assert!(!temp_path.exists());
++            assert!(jobs.is_empty());
++        }
++        fs::remove_dir_all(root).unwrap();
++    }
++
+     fn run(op: &Operation, src: &Path, root: &Path) -> Result<Outputs, String> {
+         let gs = gs::locate(None);
